@@ -119,25 +119,27 @@ object Spotify {
     /** Your Liked Songs, or a playlist's songs, shuffled. Falls back to Liked Songs. */
     suspend fun loadTracks(playlistId: String?): List<Track> {
         val out = mutableListOf<Track>()
-        var next: String? = if (playlistId != null)
-            "/playlists/$playlistId/tracks?limit=100&fields=next,items(track(uri,is_local,duration_ms,name))"
-        else "/me/tracks?limit=50"
-        var fellBack = false
-        while (next != null && out.size < 1000) {
-            val page = try {
-                api("GET", next)
-            } catch (e: ApiError) {
-                if (playlistId == null || fellBack || out.isNotEmpty()) throw e
-                fellBack = true; next = "/me/tracks?limit=50"; continue
-            } ?: break
-            val items = page.optJSONArray("items") ?: JSONArray()
-            for (i in 0 until items.length()) {
-                val t = items.getJSONObject(i).optJSONObject("track") ?: continue
-                if (t.optBoolean("is_local")) continue
-                out += Track(t.getString("uri"), t.optString("name"), t.optLong("duration_ms") / 1000.0)
+        suspend fun readAll(first: String) {
+            var next: String? = first
+            while (next != null && out.size < 1000) {
+                val page = api("GET", next) ?: break
+                val items = page.optJSONArray("items") ?: JSONArray()
+                for (i in 0 until items.length()) {
+                    val w = items.getJSONObject(i)
+                    val t = w.optJSONObject("item") ?: w.optJSONObject("track") ?: continue
+                    if (t.optBoolean("is_local") || t.optString("type") == "episode") continue
+                    out += Track(t.getString("uri"), t.optString("name"), t.optLong("duration_ms") / 1000.0)
+                }
+                next = page.optString("next").takeIf { it.isNotBlank() && it != "null" }
             }
-            next = page.optString("next").takeIf { it.isNotBlank() && it != "null" }
         }
+        if (playlistId != null) {
+            // Spotify renamed the endpoint to /items in 2026; try it first, then the old one.
+            for (path in listOf("/playlists/$playlistId/items?limit=50", "/playlists/$playlistId/tracks?limit=100")) {
+                try { readAll(path); if (out.isNotEmpty()) break } catch (e: ApiError) { out.clear() }
+            }
+        }
+        if (out.isEmpty()) readAll("/me/tracks?limit=50")
         return out.shuffled()
     }
 

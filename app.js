@@ -1,5 +1,5 @@
 // P3 DJ: listen to P3 live, skip a song to Spotify, come back when the hosts do.
-const VERSION = 12;   // bump together with the ?v= in index.html so phones fetch the new file
+const VERSION = 13;   // bump together with the ?v= in index.html so phones fetch the new file
 const CFG = window.P3DJ_CONFIG;
 const REDIRECT = location.origin + location.pathname;
 const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state user-read-playback-state";
@@ -38,6 +38,7 @@ async function tokenRequest(params) {
   const t = await r.json();
   store.set("access", t.access_token);
   if (t.refresh_token) store.set("refresh", t.refresh_token);
+  if (t.scope) store.set("scope", t.scope);
   store.set("expires", String(Date.now() + (t.expires_in - 120) * 1000));
 }
 async function token() {
@@ -64,22 +65,29 @@ let pool = [], poolIdx = 0;
 async function loadPool() {
   const link = store.get("playlist") || "";
   const m = isDJ() ? null : link.match(/playlist[/:]([A-Za-z0-9]+)/);
-  let next = m ? `/playlists/${m[1]}/tracks?limit=100&fields=next,items(track(uri,is_local,duration_ms,name))` : "/me/tracks?limit=50";
   const uris = [];
-  while (next && uris.length < 1000) {
-    let page;
-    try { page = await api(next.replace("https://api.spotify.com/v1", "")); }
-    catch (e) {
-      if (!m || uris.length) throw e;
-      log("Can't list that playlist's songs, so the backup list is your Liked Songs.");
-      next = "/me/tracks?limit=50"; continue;
+  const add = (t) => { if (t && t.uri && !t.is_local && t.type !== "episode") uris.push({ uri: t.uri, s: (t.duration_ms || 0) / 1000, name: t.name }); };
+  async function readAll(first) {
+    let next = first;
+    while (next && uris.length < 1000) {
+      const page = await api(next.replace("https://api.spotify.com/v1", ""));
+      for (const it of page.items || []) add(it.item || it.track);
+      next = page.next;
     }
-    for (const it of page.items) if (it.track && !it.track.is_local) uris.push({ uri: it.track.uri, s: it.track.duration_ms / 1000, name: it.track.name });
-    next = page.next;
   }
+  let from = "your Liked Songs";
+  if (m) {
+    // Spotify renamed the playlist songs endpoint to /items in 2026; try it first, then the old one.
+    for (const path of [`/playlists/${m[1]}/items?limit=50`, `/playlists/${m[1]}/tracks?limit=100`]) {
+      try { await readAll(path); from = "your playlist"; break; }
+      catch (e) { uris.length = 0; log(`Playlist songs: ${e.message.slice(0, 60)}`); }
+    }
+    if (!uris.length) log("Spotify won't let the app read that playlist's songs. It still plays it, but song-length matching uses your Liked Songs.");
+  }
+  if (!uris.length) await readAll("/me/tracks?limit=50");
   for (let i = uris.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [uris[i], uris[j]] = [uris[j], uris[i]]; }
   pool = uris;
-  log(`Loaded ${pool.length} songs from ${m ? "your playlist" : "your Liked Songs"}.`);
+  log(`Loaded ${pool.length} songs from ${from}.`);
 }
 function nextSongs(n = 10) {
   const out = [];
@@ -215,6 +223,7 @@ function render() {
   const playing = mode !== "off" && !paused;
   pp.textContent = playing ? "⏸" : "▶";
   pp.setAttribute("aria-label", playing ? "Pause" : "Play");
+  $("nextSong").classList.toggle("hidden", mode !== "spotify");
   const btn = $("skip");
   btn.classList.toggle("back", mode === "spotify");
   $("source").classList.toggle("spotify", mode === "spotify");
@@ -391,6 +400,8 @@ async function openLibrary() {
   box.classList.toggle("hidden");
   if (box.classList.contains("hidden")) return;
   if (!playlists) {
+    if (!(store.get("scope") || "").includes("playlist-read-collaborative"))
+      log("To see shared playlists you're part of, tap Settings → Connect Spotify once more.");
     $("liblist").textContent = "Loading your playlists…";
     playlists = [];
     let next = "/me/playlists?limit=50";
@@ -398,7 +409,7 @@ async function openLibrary() {
       while (next && playlists.length < 500) {
         const page = await api(next.replace("https://api.spotify.com/v1", ""));
         for (const p of page.items) if (p) playlists.push({ id: p.id, name: p.name, owner: p.owner?.display_name,
-          count: p.tracks?.total ?? p.items?.total, art: p.images?.slice(-1)[0]?.url || p.images?.[0]?.url });
+          count: p.items?.total ?? p.tracks?.total, collab: p.collaborative, art: p.images?.slice(-1)[0]?.url || p.images?.[0]?.url });
         next = page.next;
       }
     } catch (e) {
@@ -415,7 +426,7 @@ function drawLibrary() {
     { key: "", name: "Liked Songs", sub: "Your saved songs, shuffled", icon: "♥" },
     { key: "dj", name: "Spotify DJ", sub: "If Spotify allows it, else Liked Songs", icon: "🎧" },
     ...playlists.map((p) => ({ key: "https://open.spotify.com/playlist/" + p.id, name: p.name, art: p.art, count: p.count,
-      sub: [p.owner, p.count != null ? p.count + " songs" : ""].filter(Boolean).join(" · ") })),
+      sub: [p.collab ? "Shared" : "", p.owner, p.count != null ? p.count + " songs" : ""].filter(Boolean).join(" · ") })),
   ].filter((i) => !f || i.name.toLowerCase().includes(f));
   $("liblist").innerHTML = items.map((i, n) => `<button class="tile ${(i.key.toLowerCase() === v || (i.key && v.includes(i.key.split("/").pop().toLowerCase()))) ? "on" : ""}" data-n="${n}">
       ${i.art ? `<img src="${esc(i.art)}" alt="" loading="lazy">` : `<span class="ph">${i.icon || "♪"}</span>`}
@@ -508,6 +519,11 @@ async function init() {
   $("volume").oninput = onVolume;
   $("playPause").onclick = () => (mode !== "off" && !paused ? pauseAll() : resumeAll());
   $("stop").onclick = stopAll;
+  $("nextSong").onclick = async () => {
+    if (mode !== "spotify") return;
+    try { await api("/me/player/next", { method: "POST" }); log("Next song on Spotify."); }
+    catch (e) { log("Couldn't skip on Spotify: " + e.message); }
+  };
   $("libsearch").oninput = drawLibrary;
   pollNowPlaying();
 

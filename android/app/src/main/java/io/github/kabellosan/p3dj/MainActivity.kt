@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var now: TextView
     private lateinit var skip: Button
     private lateinit var playStop: Button
+    private lateinit var nextSong: Button
     private lateinit var connect: Button
     private lateinit var music: EditText
     private lateinit var logView: TextView
@@ -104,6 +105,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         playStop.text = if (playing) "Stop" else "Play"
+        nextSong.visibility = if (st.mode == Dj.Mode.SPOTIFY) View.VISIBLE else View.GONE
         connect.text = if (Spotify.loggedIn) "Spotify connected (tap to reconnect)" else "Connect Spotify"
         logView.text = st.log.joinToString("\n")
     }
@@ -164,6 +166,14 @@ class MainActivity : ComponentActivity() {
             if (c.playWhenReady && Dj.state.value.mode != Dj.Mode.OFF) { c.stop(); Dj.onStopped() } else play()
         }
         col.addView(playStop, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        nextSong = button("Next Spotify song") {
+            lifecycleScope.launch {
+                runCatching { Spotify.api("POST", "/me/player/next") }
+                    .onSuccess { Dj.log("Next song on Spotify.") }
+                    .onFailure { Dj.log("Couldn't skip on Spotify: ${it.message}") }
+            }
+        }
+        col.addView(nextSong, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         col.addView(gap(20))
 
         connect = button("Connect Spotify") { startActivity(Intent(Intent.ACTION_VIEW, Spotify.loginUri())) }
