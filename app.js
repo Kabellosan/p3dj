@@ -1,5 +1,5 @@
 // P3 DJ: listen to P3 live, skip a song to Spotify, come back when the hosts do.
-const VERSION = 14;   // bump together with the ?v= in index.html so phones fetch the new file
+const VERSION = 15;   // bump together with the ?v= in index.html so phones fetch the new file
 const CFG = window.P3DJ_CONFIG;
 const REDIRECT = location.origin + location.pathname;
 const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state user-read-playback-state";
@@ -223,7 +223,7 @@ function render() {
   const playing = mode !== "off" && !paused;
   pp.textContent = playing ? "⏸" : "▶";
   pp.setAttribute("aria-label", playing ? "Pause" : "Play");
-  $("nextSong").classList.toggle("hidden", mode !== "spotify");
+  $("nextSong").disabled = mode !== "spotify";
   const btn = $("skip");
   btn.classList.toggle("back", mode === "spotify");
   $("source").classList.toggle("spotify", mode === "spotify");
@@ -545,4 +545,24 @@ async function init() {
   }
 }
 log(`P3 DJ version ${VERSION}`);
+$("ver").textContent = "v" + VERSION;
+
+// ---------- Updates ----------
+// Installed (home-screen) copies can hold on to an old page. Check for a newer one now and then.
+async function checkForUpdate() {
+  try {
+    const html = await (await fetch("index.html?check=" + Date.now(), { cache: "no-store" })).text();
+    const latest = Number((html.match(/app\.js\?v=(\d+)/) || [])[1] || 0);
+    if (latest > VERSION) {
+      const b = $("update");
+      b.textContent = `Update to version ${latest}`;
+      b.classList.remove("hidden");
+      if (mode === "off") location.replace(location.pathname + "?v=" + latest);
+    }
+  } catch {}
+}
+$("update").onclick = () => location.replace(location.pathname + "?v=" + Date.now());
+checkForUpdate();
+setInterval(checkForUpdate, 10 * 60 * 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForUpdate(); });
 init().catch((e) => { log(e.message); status(e.message); });
