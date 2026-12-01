@@ -1,5 +1,5 @@
 // P3 DJ: listen to P3 live, skip a song to Spotify, come back when the hosts do.
-const VERSION = 13;   // bump together with the ?v= in index.html so phones fetch the new file
+const VERSION = 14;   // bump together with the ?v= in index.html so phones fetch the new file
 const CFG = window.P3DJ_CONFIG;
 const REDIRECT = location.origin + location.pathname;
 const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state user-read-playback-state";
@@ -416,6 +416,10 @@ async function openLibrary() {
       log("Couldn't load playlists: " + e.message);
       if (/40[13]/.test(e.message)) log("Tip: tap Settings → Connect Spotify again to allow reading your playlists.");
     }
+  }
+  if (playlists.length && !$("library").dataset.counted) {
+    $("library").dataset.counted = "1";
+    log(`Found ${playlists.length} playlists. Spotify hides Blends and other Spotify-made playlists from apps; paste their link under Settings instead.`);
   }
   drawLibrary();
 }
