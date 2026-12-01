@@ -9,6 +9,8 @@
 <style>
   :root { --bg:#111; --fg:#f4f4f4; --muted:#9a9a9a; --accent:#1db954; --p3:#ff001e; --card:#1d1d1d; }
   * { box-sizing:border-box; }
+  html, body { overflow-x:hidden; }
+  main, #log, #musicName, #now { overflow-wrap:anywhere; min-width:0; }
   body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.45 system-ui, sans-serif; }
   main { max-width:520px; margin:0 auto; padding:20px 16px 40px; }
   h1 { margin:0; font-size:26px; }
@@ -92,7 +94,7 @@
 
   <audio id="p3" preload="none"></audio>
 </main>
-<script src="config.js?v=15"></script>
-<script src="app.js?v=15"></script>
+<script src="config.js?v=16"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>

@@ -47,8 +47,26 @@ export function parse(title: string) {
   return { song, artist, track, title: song ? t : t.slice(0, 200) };
 }
 
+// Spotify's Android share links (spotify.link/…) hide the playlist id behind a redirect the
+// browser can't follow. ?link=<short link> returns { id } for spotify.link hosts only.
+const SHORT_HOSTS = new Set(["spotify.link", "spotify.app.link"]);
+async function resolveLink(link: string) {
+  const u = new URL(link);
+  if (!SHORT_HOSTS.has(u.hostname)) throw new Error("not a spotify short link");
+  const r = await fetch(u, { redirect: "follow", headers: { "User-Agent": "Mozilla/5.0 (p3dj)" } });
+  const text = r.url + " " + (await r.text()).slice(0, 200000);
+  const m = text.match(/open\.spotify\.com\/(?:intl-[a-z]+\/)?playlist\/([A-Za-z0-9]{22})/) || text.match(/spotify:playlist:([A-Za-z0-9]{22})/);
+  if (!m) throw new Error("no playlist found in that link");
+  return { id: m[1] };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: cors });
+  const link = new URL(req.url).searchParams.get("link");
+  if (link) {
+    try { return Response.json(await resolveLink(link), { headers: cors }); }
+    catch (e) { return Response.json({ error: String(e) }, { status: 400, headers: cors }); }
+  }
   try {
     return Response.json({ ...parse(await readTitle()), at: Date.now() }, { headers: cors });
   } catch (e) {

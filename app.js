@@ -1,5 +1,5 @@
 // P3 DJ: listen to P3 live, skip a song to Spotify, come back when the hosts do.
-const VERSION = 15;   // bump together with the ?v= in index.html so phones fetch the new file
+const VERSION = 16;   // bump together with the ?v= in index.html so phones fetch the new file
 const CFG = window.P3DJ_CONFIG;
 const REDIRECT = location.origin + location.pathname;
 const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state user-read-playback-state";
@@ -62,6 +62,7 @@ function isDJ() {
   return v === "dj" || v.includes("37i9dqzf1eykqdzj48dyyq");
 }
 let pool = [], poolIdx = 0;
+let poolFrom = "your Liked Songs";
 async function loadPool() {
   const link = store.get("playlist") || "";
   const m = isDJ() ? null : link.match(/playlist[/:]([A-Za-z0-9]+)/);
@@ -87,7 +88,8 @@ async function loadPool() {
   if (!uris.length) await readAll("/me/tracks?limit=50");
   for (let i = uris.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [uris[i], uris[j]] = [uris[j], uris[i]]; }
   pool = uris;
-  log(`Loaded ${pool.length} songs from ${from}.`);
+  poolFrom = from === "your playlist" ? `"${store.get("playlistName") || "your playlist"}"` : from;
+  log(`Loaded ${pool.length} songs from ${poolFrom}.`);
 }
 function nextSongs(n = 10) {
   const out = [];
@@ -305,7 +307,7 @@ async function startMusic(deviceId, target = 0) {
     const pick = songForLength(target);
     if (pick) {
       await api(url, { method: "PUT", body: JSON.stringify({ uris: [pick.uri, ...nextSongs(5).filter((u) => u !== pick.uri)] }) });
-      log(`Picked "${pick.name}" (${fmtLen(pick.s)}) to fit P3's song.`);
+      log(`Picked "${pick.name}" (${fmtLen(pick.s)}) from ${poolFrom} to fit P3's song.`);
       return pick.s;
     }
     log("No song of yours is short enough to fit, playing as usual.");
@@ -327,6 +329,7 @@ async function startMusic(deviceId, target = 0) {
     try {
       await api(`/me/player/shuffle?state=true&device_id=${deviceId}`, { method: "PUT" }).catch(() => {});
       await api(url, { method: "PUT", body: JSON.stringify(body) });
+      log(`Spotify accepted it: playing from "${store.get("playlistName") || "your playlist"}".`);
       return;
     } catch (e) {
       if (/\b404\b|device/i.test(e.message)) throw e;   // the phone is asleep, not the playlist's fault
@@ -488,6 +491,32 @@ function onVolume() {
       .catch(() => log("Spotify won't take volume from the app on this device; use the phone's buttons.")), 300);
 }
 
+// ---------- Pasted links ----------
+// The Settings box takes "dj", empty (Liked Songs), an open.spotify.com playlist link, or the
+// spotify.link short links Android's Share button makes (resolved by the helper function).
+async function applyPasted(raw) {
+  const v = raw.trim();
+  let key = v, name = "Liked Songs";
+  if (!v) key = "";
+  else if (v.toLowerCase() === "dj") name = "Spotify DJ";
+  else {
+    let id = (v.match(/playlist[/:]([A-Za-z0-9]{22})/) || [])[1];
+    if (!id && /spotify(\.app)?\.link\//.test(v)) {
+      try {
+        const d = await (await fetch(CFG.nowPlayingUrl + "?link=" + encodeURIComponent(v), { cache: "no-store" })).json();
+        id = d.id;
+        if (!id) throw new Error(d.error || "unknown");
+      } catch (e) { log("Couldn't open that share link (" + e.message + "). Try Share → Copy link to playlist."); return; }
+    }
+    if (!id) { log("That doesn't look like a Spotify playlist link."); return; }
+    key = "https://open.spotify.com/playlist/" + id;
+    name = "Pasted playlist";
+    try { const p = await api(`/playlists/${id}?fields=name`); if (p?.name) name = p.name; } catch {}
+  }
+  await choose({ key, name, art: "", count: 0 });
+  $("playlist").value = key;
+}
+
 // ---------- Wiring ----------
 async function init() {
   const q = new URLSearchParams(location.search);
@@ -503,6 +532,7 @@ async function init() {
     $("clientIdToggle").onclick = (e) => { e.preventDefault(); $("clientIdBox").classList.toggle("hidden"); };
   }
   $("playlist").value = store.get("playlist") || "";
+  $("playlist").addEventListener("change", () => applyPasted($("playlist").value));
   $("chain").checked = store.get("chain") === "1";
   $("chain").onchange = () => store.set("chain", $("chain").checked ? "1" : "0");
   $("awake").checked = store.get("awake") !== "0";
