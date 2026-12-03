@@ -1,0 +1,307 @@
+// P3 DJ Forfra: today's morning show from the start, with every P3 song swapped for your Spotify.
+// The show audio comes from DR's own P3 stream, which keeps many hours of past audio. A GitHub
+// job notes the time of every song P3 announces (songlog branch), so we know where songs are.
+const FF = {
+  BASE: "https://drliveradio2.akamaized.net/hls/live/2118698/p3/",
+  SEG: (1024 * 320) / 48000,          // every DR segment is 6.8267 s of audio
+  LOG: "https://raw.githubusercontent.com/Kabellosan/p3dj/songlog/songlog/",
+  ICY_DELAY_S: 6,                     // P3's song info is heard ~6 s after the same audio in DR's stream
+};
+const ff = {
+  state: "off",       // off | show | spotify | paused
+  hls: null, baseT: 0, anchor: null,
+  songs: [], logDate: null, logAt: 0, events: 0,
+  song: null,         // the P3 song being replaced
+  returnAt: 0, resumeAt: 0, spotifyTrack: null, handled: new Set(),
+};
+const ffAudio = $("ffAudio");
+const lead = () => Number(store.get("ffLead") || "4");   // extra seconds to switch early (P3's info lags)
+const cphDate = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Copenhagen" }).format(new Date());
+const clock = (t) => new Date(t * 1000).toLocaleTimeString("da-DK", { timeZone: "Europe/Copenhagen", hour: "2-digit", minute: "2-digit" });
+
+// ---------- DR's stream: which segment holds which second ----------
+async function ffLoadAnchor() {
+  const pl = await (await fetch(FF.BASE + "playlist-96000.m3u8", { cache: "no-store" })).text();
+  const m = [...pl.matchAll(/#EXT-X-PROGRAM-DATE-TIME:(\S+)\s*\n(?:#[^\n]*\n)*?[^#\n]*seg_96000-0*(\d+)\.ts/g)].pop();
+  if (!m) throw new Error("Couldn't read DR's stream.");
+  ff.anchor = { t: Date.parse(m[1]) / 1000, seq: Number(m[2]) };
+}
+const segAt = (t) => ff.anchor.seq + Math.floor((t - ff.anchor.t) / FF.SEG);
+const segTime = (s) => ff.anchor.t + (s - ff.anchor.seq) * FF.SEG;
+const segUrl = (s) => `${FF.BASE}${String(Math.floor(s / 2000) + 1).padStart(5, "0")}/seg_96000-${String(s).padStart(8, "0")}.ts`;
+const liveEdge = () => Date.now() / 1000 - 20;
+
+// A playlist from time t up to (almost) live, played like a recording.
+function ffPlaylist(t) {
+  const first = segAt(t), last = segAt(liveEdge());
+  const lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:7", `#EXT-X-MEDIA-SEQUENCE:${first}`, "#EXT-X-PLAYLIST-TYPE:VOD"];
+  for (let s = first; s <= last; s++) lines.push(`#EXTINF:${FF.SEG.toFixed(5)},`, segUrl(s));
+  lines.push("#EXT-X-ENDLIST");
+  return { text: lines.join("\n") + "\n", baseT: segTime(first) };
+}
+const showTime = () => ff.baseT + ffAudio.currentTime;
+
+async function ffPlayFrom(t) {
+  t = Math.min(t, liveEdge() - 10);
+  ff.loading = true;
+  try { await ffLoad(t); } finally { ff.loading = false; }
+}
+async function ffLoad(t) {
+  if (!ff.anchor) await ffLoadAnchor();
+  const { text, baseT } = ffPlaylist(t);
+  ff.baseT = baseT;
+  const url = URL.createObjectURL(new Blob([text], { type: "application/vnd.apple.mpegurl" }));
+  if (ff.hls) { ff.hls.destroy(); ff.hls = null; }
+  ffAudio.volume = Number(store.get("volume") || "100") / 100;
+  const offset = t - baseT;
+  if (window.Hls && Hls.isSupported()) {
+    ff.hls = new Hls({ startPosition: offset, maxBufferLength: 60 });
+    ff.hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) { log("Stream trouble: " + d.details + ", retrying."); setTimeout(() => ff.state === "show" && ffPlayFrom(showTime()), 3000); } });
+    ff.hls.loadSource(url);
+    ff.hls.attachMedia(ffAudio);
+  } else {
+    ffAudio.src = url;
+    ffAudio.addEventListener("loadedmetadata", () => { ffAudio.currentTime = offset; }, { once: true });
+  }
+  ff.state = "show";
+  await ffAudio.play();
+  ffAwake();
+  ffRender();
+}
+
+// ---------- The song list ----------
+function parseSong(title) {
+  const s = title.replace(/^\/\s*/, ""), i = s.indexOf(" - ");
+  return { artist: i >= 0 ? s.slice(0, i) : s, track: i >= 0 ? s.slice(i + 3) : "" };
+}
+// Turns "P3 said X at time T" into songs with a start and end in DR-stream time.
+function ffSongsFrom(events) {
+  const out = [];
+  let cur = null;
+  const shift = FF.ICY_DELAY_S + lead();
+  for (const e of events) {
+    const title = (e.title || "").trim();
+    if (!title) continue;                        // blank: tells us nothing
+    const t = Date.parse(e.t) / 1000 - shift;
+    if (title.startsWith("/")) {
+      if (cur && cur.title === title) continue;
+      if (cur) { cur.end = t; out.push(cur); }
+      cur = { title, start: t, end: null, ...parseSong(title) };
+    } else if (cur) { cur.end = t; out.push(cur); cur = null; }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+async function ffLoadLog(force) {
+  const date = cphDate();
+  if (!force && ff.logDate === date && Date.now() - ff.logAt < 60000) return;
+  ff.logAt = Date.now();
+  try {
+    const r = await fetch(`${FF.LOG}${date}.json?t=${Date.now()}`, { cache: "no-store" });
+    if (r.status === 404) { ff.songs = []; ff.events = 0; ff.logDate = date; return; }
+    const events = await r.json();
+    ff.songs = ffSongsFrom(events); ff.events = events.length; ff.logDate = date;
+  } catch (e) { log("Couldn't load today's song list: " + e.message); }
+  ffRender();
+}
+const songAt = (t) => ff.songs.find((s) => s.start <= t + 0.5 && (s.end == null || t < s.end - 2));
+
+// ---------- Swapping songs ----------
+setInterval(ffTick, 500);
+async function ffTick() {
+  if (ff.state === "off" || ff.state === "paused") return;
+  const now = Date.now() / 1000;
+  if (ff.state === "show") {
+    const t = showTime();
+    const s = songAt(t);
+    if (s && !ff.handled.has(s.title + s.start)) return ffSwap(s);
+    if (ffAudio.ended || (ffAudio.paused && !ff.busy && !ff.loading)) ffPlayFrom(t);   // reached the end of the playlist
+    if (ff.songs.length && (ff.songs.at(-1).end == null || t > ff.songs.at(-1).start)) ffLoadLog();
+  } else if (ff.state === "spotify" && now >= ff.returnAt && !ff.busy) {
+    ff.busy = true;
+    try { await ffAfterYourSong(); } finally { ff.busy = false; }
+  }
+  if (Math.round(now * 2) % 2 === 0) ffRender();
+}
+
+async function ffSwap(s) {
+  ff.handled.add(s.title + s.start);
+  ffAudio.pause();
+  ff.state = "spotify"; ff.song = s; ff.busy = true; ff.spotifyName = null;
+  ff.returnAt = Date.now() / 1000 + 180;
+  ffRender();
+  try {
+    const p3len = s.end != null ? s.end - s.start : 0;
+    const target = $("ffFit").checked && p3len > 60 ? p3len : 0;
+    const { name } = await startOnPhone(target);
+    log(`P3 plays ${s.artist} - ${s.track}${p3len ? ` (${fmtLen(p3len)})` : ""}. Your Spotify on ${name} instead.`);
+    await ffWatchSpotify(true);
+  } catch (e) {
+    log(e.message); status(e.message);
+    ff.state = "show"; ffAudio.play().catch(() => {});
+  } finally { ff.busy = false; }
+  ffRender();
+}
+
+// Ask Spotify how long your song has left; come back to the show when it ends.
+// If you skip a song in Spotify, the next check sees the new song and waits for that one instead.
+async function ffWatchSpotify(first) {
+  for (let i = 0; i < (first ? 6 : 1); i++) {
+    if (first) await new Promise((r) => setTimeout(r, 1200));
+    try {
+      const r = await api("/me/player");
+      if (r && r.item && r.is_playing) {
+        ff.spotifyTrack = r.item.id;
+        ff.returnAt = Date.now() / 1000 + (r.item.duration_ms - r.progress_ms) / 1000 - 0.8;
+        ff.spotifyName = `${r.item.artists?.[0]?.name || ""} - ${r.item.name}`;
+        return;
+      }
+    } catch (e) { console.warn(e); }
+  }
+  if (first) ff.returnAt = Date.now() / 1000 + 180;   // Spotify didn't say; guess 3 minutes
+}
+setInterval(() => { if (ff.state === "spotify" && !ff.busy) ffWatchSpotify(false); }, 10000);
+
+async function ffAfterYourSong() {
+  await ffLoadLog(true);
+  const s = ff.songs.find((x) => x.title + x.start === ff.song.title + ff.song.start) || ff.song;
+  if (s.end == null) {   // you're close to live and P3's song isn't over yet: one more of yours
+    log("P3's song is still on, playing another of yours.");
+    await ffWatchSpotify(true);
+    return;
+  }
+  await ffBackToShow(s.end, "Your song is over, back to the show.");
+}
+async function ffBackToShow(t, why) {
+  log(why);
+  try { await api("/me/player/pause", { method: "PUT" }); } catch (e) { log("Couldn't pause Spotify: " + e.message); }
+  ff.song = null;
+  await ffPlayFrom(t);
+}
+
+// ---------- Controls ----------
+async function ffStart() {
+  if (mode !== "off") await stopAll();
+  await ffLoadLog(true);
+  const [h, m] = ($("ffStartAt").value || "06:00").split(":").map(Number);
+  const start = Date.parse(`${cphDate()}T00:00:00Z`) / 1000 + h * 3600 + m * 60 - cphOffset();
+  if (start > liveEdge()) return log("That time hasn't happened yet today.");
+  ff.handled.clear();
+  if (!pool.length) loadPool().catch((e) => log(e.message));
+  if (!ff.events) log("No song list for today yet (it's made on weekday mornings from 05:55), so P3's songs will play.");
+  else log(`Today's song list has ${ff.songs.length} songs.`);
+  await ffPlayFrom(start);
+  ffMediaHandlers();
+}
+function cphOffset() {   // Copenhagen's offset from UTC right now, in seconds
+  const p = new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Copenhagen", timeZoneName: "shortOffset" }).formatToParts(new Date());
+  const o = (p.find((x) => x.type === "timeZoneName")?.value || "GMT+1").match(/([+-]\d+)/);
+  return (o ? Number(o[1]) : 1) * 3600;
+}
+async function ffPause() {
+  if (ff.state === "spotify") { try { await api("/me/player/pause", { method: "PUT" }); } catch (e) { log(e.message); } ff.pausedFrom = "spotify"; ff.leftAt = ff.returnAt - Date.now() / 1000; }
+  else if (ff.state === "show") { ffAudio.pause(); ff.pausedFrom = "show"; }
+  else return;
+  ff.state = "paused"; ffRender();
+}
+async function ffResume() {
+  if (ff.state === "off") return ffStart();
+  if (ff.state !== "paused") return;
+  if (ff.pausedFrom === "spotify") {
+    try { await api("/me/player/play", { method: "PUT" }); } catch (e) { log(e.message); }
+    ff.state = "spotify"; ff.returnAt = Date.now() / 1000 + ff.leftAt; ffWatchSpotify(true);
+  } else { ff.state = "show"; await ffAudio.play().catch(() => ffPlayFrom(showTime())); }
+  ffRender();
+}
+async function ffStop() {
+  if (ff.state === "spotify" || (ff.state === "paused" && ff.pausedFrom === "spotify")) { try { await api("/me/player/pause", { method: "PUT" }); } catch {} }
+  if (ff.hls) { ff.hls.destroy(); ff.hls = null; }
+  ffAudio.pause(); ffAudio.removeAttribute("src");
+  ff.state = "off"; ff.song = null;
+  if (ffWake) { ffWake.release().catch(() => {}); ffWake = null; }
+  ffRender();
+}
+function ffSeek(d) {
+  if (ff.state !== "show") return;
+  const t = showTime() + d;
+  if (d < 0) for (const s of ff.songs) if (s.start >= t - 1) ff.handled.delete(s.title + s.start);
+  if (t < ff.baseT || t > liveEdge() - 10) ffPlayFrom(t); else ffAudio.currentTime += d;
+}
+
+let ffWake = null;
+async function ffAwake() {
+  if (!$("awake").checked || !("wakeLock" in navigator)) return;
+  try { if (!ffWake || ffWake.released) ffWake = await navigator.wakeLock.request("screen"); } catch {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || ff.state === "off") return;
+  ffAwake();
+  if (ff.state === "spotify" && Date.now() / 1000 >= ff.returnAt) log("Catching up after the screen was off.");
+});
+
+function ffRender() {
+  if (ff.state === "off") {
+    $("ffSource").textContent = "Go' morgen P3 from the start";
+    $("ffNow").textContent = ff.events ? `Today's list: ${ff.songs.length} P3 songs swapped for yours` : "No song list for today yet";
+    $("ffBig").textContent = `Play from ${$("ffStartAt").value || "06:00"}`;
+    $("ffBig").className = "go";
+  } else if (ff.state === "spotify" || (ff.state === "paused" && ff.pausedFrom === "spotify")) {
+    const left = Math.max(0, Math.round(ff.returnAt - Date.now() / 1000));
+    $("ffSource").textContent = "Your Spotify";
+    $("ffNow").textContent = (ff.spotifyName ? ff.spotifyName : "Your music") + (ff.song ? `\ninstead of ${ff.song.artist} - ${ff.song.track}` : "");
+    $("ffBig").textContent = ff.state === "paused" ? "Paused" : `Back to the show (${fmtLen(left)})`;
+    $("ffBig").className = "back";
+  } else {
+    const t = showTime(), behind = Math.max(0, Date.now() / 1000 - t);
+    $("ffSource").textContent = "P3 · the show";
+    $("ffNow").textContent = `On air at ${clock(t)} · ${Math.floor(behind / 3600)} h ${Math.floor((behind % 3600) / 60)} min behind live`;
+    $("ffBig").textContent = ff.state === "paused" ? "Paused" : "Skip to my music";
+    $("ffBig").className = "";
+  }
+  const playing = ff.state === "show" || ff.state === "spotify";
+  $("ffPlayPause").textContent = playing ? "⏸" : "▶";
+  $("ffNext").disabled = ff.state !== "spotify";
+  $("ffP3Song").classList.toggle("hidden", ff.state !== "spotify" || !ff.song);
+  $("ffLeadVal").textContent = `${lead()} s early`;
+  if ("mediaSession" in navigator && ff.state !== "off") {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: $("ffNow").textContent.split("\n")[0], artist: "P3 DJ Forfra",
+      artwork: [{ src: "icon.svg", sizes: "512x512", type: "image/svg+xml" }] });
+  }
+}
+function ffMediaHandlers() {
+  if (!("mediaSession" in navigator)) return;
+  navigator.mediaSession.setActionHandler("play", ffResume);
+  navigator.mediaSession.setActionHandler("pause", ffPause);
+  navigator.mediaSession.setActionHandler("stop", ffStop);
+  navigator.mediaSession.setActionHandler("nexttrack", () => ff.state === "spotify" ? api("/me/player/next", { method: "POST" }).then(() => setTimeout(() => ffWatchSpotify(true), 500)) : ffSkipNow());
+}
+// Big button during the show: jump to your music right away (a song P3 didn't announce, a dull bit).
+async function ffSkipNow() {
+  if (ff.state !== "show") return;
+  const t = showTime();
+  const next = ff.songs.find((s) => s.start > t);
+  ffSwap({ title: "manual", start: t, end: next ? Math.min(next.start, t + 240) : t + 210, artist: "this bit", track: "of the show" });
+}
+
+function ffInit() {
+  $("ffStartAt").value = store.get("ffStartAt") || "06:00";
+  $("ffStartAt").onchange = () => { store.set("ffStartAt", $("ffStartAt").value); ffRender(); };
+  $("ffFit").checked = store.get("ffFit") !== "0";
+  $("ffFit").onchange = () => store.set("ffFit", $("ffFit").checked ? "1" : "0");
+  $("ffBig").onclick = () => ff.state === "off" ? ffStart() : ff.state === "show" ? ffSkipNow()
+    : ff.state === "spotify" && ff.song ? ffBackToShow(ff.song.end ?? showTime(), "You went back to the show.") : ffResume();
+  $("ffPlayPause").onclick = () => (ff.state === "show" || ff.state === "spotify" ? ffPause() : ffResume());
+  $("ffStop").onclick = ffStop;
+  $("ffBack").onclick = () => ffSeek(-30);
+  $("ffFwd").onclick = () => ffSeek(30);
+  $("ffNext").onclick = async () => {
+    try { await api("/me/player/next", { method: "POST" }); log("Next song on Spotify."); setTimeout(() => ffWatchSpotify(true), 500); }
+    catch (e) { log("Couldn't skip on Spotify: " + e.message); }
+  };
+  $("ffP3Song").onclick = () => ff.song && ffBackToShow(ff.song.start, "Playing P3's song after all.");
+  const nudge = (d) => { store.set("ffLead", String(Math.max(-10, Math.min(30, lead() + d)))); ff.songs = []; ffLoadLog(true); ffRender(); };
+  $("ffEarlier").onclick = () => nudge(3);
+  $("ffLater").onclick = () => nudge(-3);
+  ffLoadLog(true);
+  ffRender();
+}

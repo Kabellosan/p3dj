@@ -1,5 +1,5 @@
 // P3 DJ: listen to P3 live, skip a song to Spotify, come back when the hosts do.
-const VERSION = 17;   // bump together with the ?v= in index.html so phones fetch the new file
+const VERSION = 18;   // bump together with the ?v= in index.html so phones fetch the new file
 const CFG = window.P3DJ_CONFIG;
 const REDIRECT = location.origin + location.pathname;
 const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state user-read-playback-state";
@@ -263,6 +263,7 @@ setInterval(() => {
 }, 1000);
 
 async function playP3() {
+  if (typeof ff !== "undefined" && ff.state !== "off") await ffStop();
   p3.src = CFG.streamUrl + "?t=" + Date.now();   // fresh connection = live edge, no backlog
   p3.volume = volume();
   try { await p3.play(); mode = "p3"; paused = false; setPoll(5000); keepAwake(); }
@@ -562,6 +563,11 @@ async function init() {
 
   $("setup").classList.add("hidden");
   $("radio").classList.remove("hidden");
+  $("tabs").classList.remove("hidden");
+  $("tabLive").onclick = () => showTab("live");
+  $("tabForfra").onclick = () => showTab("forfra");
+  if (typeof ffInit === "function") ffInit();
+  showTab(store.get("tab") || "live");
   render();
   loadPool().catch((e) => log(e.message));
   showSource();
@@ -584,12 +590,27 @@ async function init() {
     else backToP3("You went back to P3.");
   };
   p3.addEventListener("pause", () => { if (mode === "p3" && !p3.ended) log("P3 paused."); });
-  if ("mediaSession" in navigator) {
-    navigator.mediaSession.setActionHandler("nexttrack", () => skip());
-    navigator.mediaSession.setActionHandler("play", () => resumeAll());
-    navigator.mediaSession.setActionHandler("pause", () => pauseAll());
-    navigator.mediaSession.setActionHandler("stop", () => stopAll());
-  }
+  liveMediaHandlers();
+}
+function liveMediaHandlers() {
+  if (!("mediaSession" in navigator)) return;
+  navigator.mediaSession.setActionHandler("nexttrack", () => skip());
+  navigator.mediaSession.setActionHandler("play", () => resumeAll());
+  navigator.mediaSession.setActionHandler("pause", () => pauseAll());
+  navigator.mediaSession.setActionHandler("stop", () => stopAll());
+}
+// Live = P3 as it airs. Forfra = this morning's show from the start (forfra.js).
+async function showTab(tab) {
+  store.set("tab", tab);
+  const ffTab = tab === "forfra";
+  $("tabLive").classList.toggle("on", !ffTab);
+  $("tabForfra").classList.toggle("on", ffTab);
+  $("liveTop").classList.toggle("hidden", ffTab);
+  $("chainBox").classList.toggle("hidden", ffTab);
+  $("forfra").classList.toggle("hidden", !ffTab);
+  if (ffTab && mode !== "off") await stopAll();
+  if (!ffTab && typeof ffStop === "function" && ff.state !== "off") await ffStop();
+  if (!ffTab) liveMediaHandlers();
 }
 log(`P3 DJ version ${VERSION}`);
 $("ver").textContent = "v" + VERSION;
@@ -612,4 +633,4 @@ $("update").onclick = () => location.replace(location.pathname + "?v=" + Date.no
 checkForUpdate();
 setInterval(checkForUpdate, 10 * 60 * 1000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForUpdate(); });
-init().catch((e) => { log(e.message); status(e.message); });
+window.addEventListener("DOMContentLoaded", () => init().catch((e) => { log(e.message); status(e.message); }));

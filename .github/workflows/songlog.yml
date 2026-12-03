@@ -1,0 +1,42 @@
+name: P3 song log
+
+# Notes the exact time of every song P3 announces during the morning show, so
+# P3 DJ Forfra can play the show from the start and fill the songs with Spotify.
+# Two schedules cover winter and summer time; the script exits on the wrong one.
+on:
+  schedule:
+    - cron: "30 3 * * 1-5"
+    - cron: "30 4 * * 1-5"
+  pull_request:          # a 3-minute test run, so a change is checked before it matters
+    paths: ["tools/p3songlog.py", ".github/workflows/songlog.yml"]
+  workflow_dispatch:
+    inputs:
+      start: { description: "Start (Copenhagen time)", default: "05:55" }
+      end: { description: "End (Copenhagen time)", default: "10:10" }
+
+permissions:
+  contents: write
+
+concurrency: songlog
+
+jobs:
+  log:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: songlog
+          path: log
+      - name: Log P3
+        working-directory: log
+        run: |
+          git config user.name "p3dj song log"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            start=$(TZ=Europe/Copenhagen date +%H:%M:%S); end=$(TZ=Europe/Copenhagen date -d '+3 min' +%H:%M:%S)
+          else
+            start="${{ inputs.start || '05:55' }}"; end="${{ inputs.end || '10:10' }}"
+          fi
+          python3 ../tools/p3songlog.py "$start" "$end"
