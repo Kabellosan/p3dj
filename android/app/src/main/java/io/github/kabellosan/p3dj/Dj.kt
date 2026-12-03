@@ -89,7 +89,18 @@ object Dj {
 
     // ---------- Called by the player ----------
     fun onPlaying(isPlaying: Boolean) {
+        if (Forfra.active) return
         if (isPlaying && _state.value.mode == Mode.OFF) { _state.value = _state.value.copy(mode = Mode.P3); publish() }
+    }
+
+    /** Forfra is starting: leave live mode without touching the player. */
+    fun stopLive() {
+        if (_state.value.mode == Mode.OFF) return
+        returnJob?.cancel()
+        if (_state.value.mode == Mode.SPOTIFY) scope.launch { runCatching { Spotify.api("PUT", "/me/player/pause") } }
+        skipping = null
+        _state.value = _state.value.copy(mode = Mode.OFF, returnAtMs = 0)
+        publish()
     }
 
     fun onStopped() {
@@ -232,7 +243,7 @@ object Dj {
         return dev
     }
 
-    private suspend fun startOnPhone(target: Double): Pair<String, Double?> {
+    internal suspend fun startOnPhone(target: Double): Pair<String, Double?> {
         phoneDevice()?.let { return it.name to startMusic(it.id, target) }
         Spotify.pref("phoneId")?.let { id ->
             try { val len = startMusic(id, target); log("Woke Spotify on your phone."); return (Spotify.pref("phoneName") ?: "your phone") to len }
