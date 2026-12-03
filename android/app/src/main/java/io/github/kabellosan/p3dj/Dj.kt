@@ -28,9 +28,11 @@ import java.util.Locale
  * most of the song, or when P3 starts the next song.
  */
 object Dj {
-    private const val OUTRO_S = 4.0
+    private const val OUTRO_S = 14.0
     private const val UNKNOWN_SONG_S = 210.0
-    private const val MATCH_GAP_S = 10.0
+    private const val MATCH_GAP_S = 20.0
+    private const val MIN_HOLD_S = 30.0      // never bounce back to P3 sooner than this on its own
+    private const val ADOPT_WINDOW_S = 30.0
     private const val DJ_PLAYLIST = "37i9dQZF1EYkqdzj48dyYq"
 
     enum class Mode { OFF, P3, SPOTIFY }
@@ -55,6 +57,7 @@ object Dj {
     private var lastSongTitle: String? = null
     private var firstTitle = true
     private var returnJob: Job? = null
+    private var skipStartedMs = 0L
     private var pool: List<Spotify.Track> = emptyList()
     private var poolIdx = 0
     private val recent = ArrayDeque<String>()
@@ -124,15 +127,28 @@ object Dj {
             if (_state.value.mode == Mode.SPOTIFY && sk != null) {
                 val played = (now() - sk.startMs) / 1000.0
                 val enough = sk.len?.let { played >= 0.6 * it } ?: (played >= 90)
-                if (enough) back("P3's now-playing says the show is back, back to P3.")
+                if (enough && sinceSkipS() >= MIN_HOLD_S) back("P3's now-playing says the show is back, back to P3.")
             }
             publish()
         }
     }
 
+    private fun sinceSkipS() = (now() - skipStartedMs) / 1000.0
+
     private fun onNewSong() {
         val s = song ?: return
         if (_state.value.mode != Mode.SPOTIFY || skipping?.title == s.title) return
+        // P3's song info often lags a few seconds: a song announced just after the skip is
+        // the one you were actually skipping.
+        if (sinceSkipS() < ADOPT_WINDOW_S) {
+            skipping = s
+            val at = maxOf(s.endMs, skipStartedMs + (MIN_HOLD_S * 1000).toLong())
+            _state.value = _state.value.copy(returnAtMs = at)
+            scheduleReturn(at)
+            log("P3's song info caught up: you're skipping ${s.artist} - ${s.track ?: ""}.")
+            publish()
+            return
+        }
         back("P3 started a new song, back to P3.")
     }
 
@@ -141,8 +157,10 @@ object Dj {
         if (_state.value.mode != Mode.P3) return
         if (!Spotify.loggedIn) { log("Connect Spotify first."); return }
         val p = player ?: return
+        skipStartedMs = now()
         skipping = if (songPlaying()) song else null
-        var returnAt = skipping?.endMs ?: (now() + (UNKNOWN_SONG_S * 1000).toLong())
+        var returnAt = maxOf(skipping?.endMs ?: (now() + (UNKNOWN_SONG_S * 1000).toLong()),
+            skipStartedMs + (MIN_HOLD_S * 1000).toLong())
         if (skipping == null) log("Can't tell which song is on, so skipping for 3:30.")
         else if (!skipping!!.startKnown) log("Started mid-song, so the return time is a guess.")
         _state.value = _state.value.copy(mode = Mode.SPOTIFY, returnAtMs = returnAt)
