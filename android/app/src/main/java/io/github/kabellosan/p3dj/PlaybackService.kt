@@ -66,10 +66,11 @@ class PlaybackService : MediaLibraryService() {
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) = Dj.onPlaying(isPlaying)
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_IDLE && !exo.playWhenReady) Dj.onStopped()
+                if (state == Player.STATE_IDLE && !exo.playWhenReady && !Forfra.active) Dj.onStopped()
             }
         })
         Dj.attach(this, exo)
+        Forfra.attach(this, exo)
 
         val skipPlayer = object : ForwardingPlayer(exo) {
             override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
@@ -78,9 +79,10 @@ class PlaybackService : MediaLibraryService() {
                 command == Player.COMMAND_SEEK_TO_NEXT || command == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ||
                     super.isCommandAvailable(command)
             override fun hasNextMediaItem() = true
-            override fun seekToNext() = Dj.skip()
-            override fun seekToNextMediaItem() = Dj.skip()
+            override fun seekToNext() = if (Forfra.active) Forfra.next() else Dj.skip()
+            override fun seekToNextMediaItem() = if (Forfra.active) Forfra.next() else Dj.skip()
             override fun play() {
+                if (Forfra.active) { super.play(); return }
                 // Pressing play while skipping means "back to P3 now".
                 if (Dj.state.value.mode == Dj.Mode.SPOTIFY) Dj.back("You went back to P3.")
                 if (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED) {
@@ -89,7 +91,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 super.play()
             }
-            override fun stop() { super.stop(); Dj.onStopped() }
+            override fun stop() { Forfra.stop(); super.stop(); Dj.onStopped() }
         }
 
         val open = PendingIntent.getActivity(

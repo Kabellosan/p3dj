@@ -38,6 +38,17 @@ class MainActivity : ComponentActivity() {
     private lateinit var connect: Button
     private lateinit var music: EditText
     private lateinit var logView: TextView
+    private lateinit var livePanel: LinearLayout
+    private lateinit var ffPanel: LinearLayout
+    private lateinit var tabLive: Button
+    private lateinit var tabFf: Button
+    private lateinit var ffSource: TextView
+    private lateinit var ffNow: TextView
+    private lateinit var ffBig: Button
+    private lateinit var ffP3: Button
+    private lateinit var ffStop: Button
+    private lateinit var ffStartAt: EditText
+    private lateinit var ffLead: TextView
 
     private val bg = Color.parseColor("#111111")
     private val red = Color.parseColor("#FF001E")
@@ -53,6 +64,7 @@ class MainActivity : ComponentActivity() {
         ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
 
         lifecycleScope.launch { Dj.state.collect { render() } }
+        lifecycleScope.launch { Forfra.state.collect { render() } }
         lifecycleScope.launch { while (true) { render(); delay(1000) } }
     }
 
@@ -108,10 +120,50 @@ class MainActivity : ComponentActivity() {
         nextSong.visibility = if (st.mode == Dj.Mode.SPOTIFY) View.VISIBLE else View.GONE
         connect.text = if (Spotify.loggedIn) "Spotify connected (tap to reconnect)" else "Connect Spotify"
         logView.text = st.log.joinToString("\n")
+        renderForfra()
+    }
+
+    private fun tab(): String = Spotify.pref("tab") ?: "live"
+    private fun showTab(t: String) {
+        Spotify.setPref("tab", t)
+        if (t == "forfra" && Dj.state.value.mode != Dj.Mode.OFF) controller?.stop()
+        if (t == "live" && Forfra.active) Forfra.stop()
+        render()
+    }
+
+    private fun renderForfra() {
+        val ff = tab() == "forfra"
+        livePanel.visibility = if (ff) View.GONE else View.VISIBLE
+        ffPanel.visibility = if (ff) View.VISIBLE else View.GONE
+        tint(tabLive, if (ff) bg else Color.parseColor("#333333"), Color.WHITE)
+        tint(tabFf, if (ff) Color.parseColor("#333333") else bg, Color.WHITE)
+        val st = Forfra.state.value
+        when (st.mode) {
+            Forfra.Mode.OFF -> {
+                ffSource.text = "GO' MORGEN P3 FROM THE START"; ffSource.setTextColor(red)
+                ffNow.text = if (st.songsToday >= 0) "Today's list: ${st.songsToday} P3 songs swapped for yours" else "No song list for today yet"
+                ffBig.text = "Play from ${Forfra.startAt()}"; tint(ffBig, green, Color.BLACK)
+            }
+            Forfra.Mode.SHOW -> {
+                ffSource.text = "P3 · THE SHOW"; ffSource.setTextColor(red)
+                ffNow.text = st.text
+                ffBig.text = "Skip to my music"; tint(ffBig, Color.parseColor("#333333"), Color.WHITE)
+            }
+            Forfra.Mode.SPOTIFY -> {
+                ffSource.text = "YOUR SPOTIFY"; ffSource.setTextColor(green)
+                ffNow.text = st.text
+                val left = (st.returnAt - System.currentTimeMillis() / 1000.0).toLong().coerceAtLeast(0)
+                ffBig.text = "Back to the show (%d:%02d)".format(left / 60, left % 60); tint(ffBig, red, Color.WHITE)
+            }
+        }
+        ffP3.visibility = if (st.mode == Forfra.Mode.SPOTIFY) View.VISIBLE else View.GONE
+        ffStop.visibility = if (st.mode == Forfra.Mode.OFF) View.GONE else View.VISIBLE
+        ffLead.text = "Switching ${Forfra.lead()} s early"
     }
 
     private fun play() {
         val c = controller ?: return
+        if (Forfra.active) Forfra.stop()
         if (c.mediaItemCount == 0) c.setMediaItem(PlaybackService.p3Item())
         c.prepare()
         c.play()
@@ -136,6 +188,53 @@ class MainActivity : ComponentActivity() {
 
     private fun gap(h: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(h)) }
 
+    private fun buildForfra(col: LinearLayout) {
+        ffSource = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; letterSpacing = 0.06f }
+        col.addView(ffSource)
+        ffNow = TextView(this).apply { textSize = 19f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
+        col.addView(ffNow)
+        col.addView(gap(14))
+        ffBig = button("Play from 06:00", green, Color.BLACK) {
+            when (Forfra.state.value.mode) {
+                Forfra.Mode.OFF -> { Spotify.setPref("ffStartAt", ffStartAt.text.toString().trim().ifEmpty { "06:00" }); Forfra.start() }
+                Forfra.Mode.SHOW -> Forfra.skipNow()
+                Forfra.Mode.SPOTIFY -> Forfra.backToShow()
+            }
+        }.apply { textSize = 26f; layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(110)) }
+        col.addView(ffBig)
+        ffP3 = button("Hear P3's song instead") { Forfra.hearP3Song() }
+        col.addView(ffP3, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(button("−30 s") { Forfra.seek(-30) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        row.addView(button("+30 s") { Forfra.seek(30) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        row.addView(button("Next song") { Forfra.next() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        col.addView(row)
+        ffStop = button("Stop") { Forfra.stop() }
+        col.addView(ffStop, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        col.addView(gap(10))
+        col.addView(TextView(this).apply { text = "Start the show at (HH:MM)"; setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f })
+        ffStartAt = EditText(this).apply {
+            setText(Forfra.startAt()); setTextColor(Color.WHITE); isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_DATETIME or android.text.InputType.TYPE_DATETIME_VARIATION_TIME
+        }
+        col.addView(ffStartAt, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        col.addView(android.widget.CheckBox(this).apply {
+            text = "Pick songs of mine about as long as P3's"; setTextColor(Color.WHITE); isChecked = Forfra.fit()
+            setOnCheckedChangeListener { _, on -> Spotify.setPref("ffFit", if (on) "1" else "0") }
+        })
+        ffLead = TextView(this).apply { setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f }
+        col.addView(ffLead)
+        val nudge = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        nudge.addView(button("Switch earlier") { Forfra.nudge(3); render() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        nudge.addView(button("Later") { Forfra.nudge(-3); render() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        col.addView(nudge)
+        col.addView(TextView(this).apply {
+            text = "This morning's show from the start. Every song P3 played becomes one of yours, played to the end, then the show carries on where P3's song ended. Works with the screen locked."
+            setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f
+        })
+        Forfra.refreshList()
+    }
+
     private fun buildUi(): View {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -146,7 +245,22 @@ class MainActivity : ComponentActivity() {
             text = "The P3 hosts, live. Bad song? Skip it and your Spotify takes over until the hosts are back. Works with the screen locked, and the car's next-track button skips too."
             setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f
         })
-        col.addView(gap(20))
+        col.addView(gap(14))
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tabLive = button("Live") { showTab("live") }
+        tabFf = button("Forfra") { showTab("forfra") }
+        tabs.addView(tabLive, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        tabs.addView(tabFf, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        col.addView(tabs)
+        col.addView(gap(14))
+        val outer = col
+        ffPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        buildForfra(ffPanel)
+        outer.addView(ffPanel)
+        livePanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        outer.addView(livePanel)
+        run {
+        val col = livePanel
         source = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; letterSpacing = 0.06f }
         col.addView(source)
         now = TextView(this).apply { textSize = 21f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
@@ -174,6 +288,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         col.addView(nextSong, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
         col.addView(gap(20))
 
         connect = button("Connect Spotify") { startActivity(Intent(Intent.ACTION_VIEW, Spotify.loginUri())) }

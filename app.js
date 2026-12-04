@@ -1,5 +1,5 @@
 // P3 DJ: listen to P3 live, skip a song to Spotify, come back when the hosts do.
-const VERSION = 16;   // bump together with the ?v= in index.html so phones fetch the new file
+const VERSION = 18;   // bump together with the ?v= in index.html so phones fetch the new file
 const CFG = window.P3DJ_CONFIG;
 const REDIRECT = location.origin + location.pathname;
 const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state user-read-playback-state";
@@ -98,7 +98,7 @@ function nextSongs(n = 10) {
 }
 
 // Pick a song that ends ~10 s before P3's song does, so P3 fades back in for its last seconds.
-const MATCH_GAP_S = 10;
+const MATCH_GAP_S = 20;       // your song ends this long before P3's song would
 const recent = [];
 function songForLength(target) {
   const fits = pool.filter((t) => t.s && t.s <= target && t.s >= target - 25 && !recent.includes(t.uri));
@@ -158,7 +158,7 @@ async function fillDevices() {
 // P3's now-playing text announces a song ("/ Artist - Title") when it starts, but it can switch
 // to the show description or go blank while the song is still playing. So the text only tells
 // us when a song STARTS. When it ends comes from the song's real length on Spotify.
-const OUTRO_S = 4;              // hosts often start talking over the last seconds
+const OUTRO_S = 14;             // come back this long before P3's song ends (hosts talk over outros)
 const UNKNOWN_SONG_S = 210;     // skip length when we can't tell what's playing
 let song = null;                // { title, artist, track, start, end, startKnown }
 let lastTitle = null, firstPoll = true;
@@ -204,7 +204,7 @@ async function pollNowPlaying() {
   if (!d.song && d.title && d.title.trim() && mode === "spotify" && skipping) {
     const played = Date.now() / 1000 - skipping.start;
     const enough = skipping.len ? played >= 0.6 * skipping.len : played >= 90;
-    if (enough) backToP3("P3's now-playing says the show is back, back to P3.");
+    if (enough && sinceSkip() >= MIN_HOLD_S) backToP3("P3's now-playing says the show is back, back to P3.");
   }
   firstPoll = false;
   render();
@@ -216,6 +216,9 @@ const p3 = $("p3");
 let mode = "off";          // off | p3 | spotify
 let skipping = null;       // the song being skipped
 let returnAt = 0;
+let skipStartedAt = 0;     // when the current skip began (seconds)
+let matchedReturn = false; // return time comes from a length-matched song of yours
+const MIN_HOLD_S = 30;     // never bounce back to P3 sooner than this on its own
 let pollTimer = null;
 
 function setPoll(ms) { clearInterval(pollTimer); pollTimer = setInterval(pollNowPlaying, ms); pollNowPlaying(); }
@@ -260,6 +263,7 @@ setInterval(() => {
 }, 1000);
 
 async function playP3() {
+  if (typeof ff !== "undefined" && ff.state !== "off") await ffStop();
   p3.src = CFG.streamUrl + "?t=" + Date.now();   // fresh connection = live edge, no backlog
   p3.volume = volume();
   try { await p3.play(); mode = "p3"; paused = false; setPoll(5000); keepAwake(); }
@@ -271,8 +275,10 @@ async function skip() {
   if (mode !== "p3") return;
   paused = false;
   const now = Date.now() / 1000;
+  skipStartedAt = now;
+  matchedReturn = false;
   skipping = songPlaying() ? song : null;
-  returnAt = skipping ? skipping.end : now + UNKNOWN_SONG_S;
+  returnAt = Math.max(skipping ? skipping.end : now + UNKNOWN_SONG_S, now + MIN_HOLD_S);
   if (skipping && !skipping.startKnown) log("Opened mid-song, so the return time is a guess.");
   if (!skipping) log("Can't tell which song is on, so skipping for 3:30. Tap Back to P3 any time.");
   mode = "spotify"; render();
@@ -286,7 +292,7 @@ async function skip() {
     }
     const t0 = Date.now() / 1000;
     const { name, len } = await startOnPhone(target);
-    if (len) returnAt = t0 + len - 1;
+    if (len) { returnAt = t0 + len - 1; matchedReturn = true; }
     log(`Skipped → Spotify on ${name}, back in ${Math.round(returnAt - Date.now() / 1000)} s`);
     setPoll(5000);
   } catch (e) {
@@ -351,11 +357,23 @@ async function backToP3(reason) {
   await playP3();
 }
 
+// P3's now-playing text often lags a few seconds behind the music. A song announced shortly
+// after you skip is almost always the one you were actually skipping, so adopt it instead of
+// treating it as "the next song started".
+const ADOPT_WINDOW_S = 30;
+const sinceSkip = () => Date.now() / 1000 - skipStartedAt;
 function onNewSong(prev) {
-  // A different song announced while skipping means P3 went straight into the next song.
   if (mode !== "spotify" || (skipping && song.title === skipping.title)) return;
+  if (sinceSkip() < ADOPT_WINDOW_S) {
+    skipping = song;
+    returnAt = Math.max(song.end, skipStartedAt + MIN_HOLD_S);
+    log(`P3's song info caught up: you're skipping ${song.artist} - ${song.track || ""}.`);
+    render();
+    return;
+  }
+  // A different song announced later means P3 went straight into the next song.
   if ($("chain").checked) {
-    skipping = song; returnAt = song.end;
+    skipping = song; returnAt = song.end; matchedReturn = false;
     log(`P3 went straight into another song, still skipping: ${song.artist} - ${song.track || ""}`);
   } else {
     backToP3("P3 started a new song, back to P3.");
@@ -545,6 +563,11 @@ async function init() {
 
   $("setup").classList.add("hidden");
   $("radio").classList.remove("hidden");
+  $("tabs").classList.remove("hidden");
+  $("tabLive").onclick = () => showTab("live");
+  $("tabForfra").onclick = () => showTab("forfra");
+  if (typeof ffInit === "function") ffInit();
+  showTab(store.get("tab") || "live");
   render();
   loadPool().catch((e) => log(e.message));
   showSource();
@@ -567,12 +590,27 @@ async function init() {
     else backToP3("You went back to P3.");
   };
   p3.addEventListener("pause", () => { if (mode === "p3" && !p3.ended) log("P3 paused."); });
-  if ("mediaSession" in navigator) {
-    navigator.mediaSession.setActionHandler("nexttrack", () => skip());
-    navigator.mediaSession.setActionHandler("play", () => resumeAll());
-    navigator.mediaSession.setActionHandler("pause", () => pauseAll());
-    navigator.mediaSession.setActionHandler("stop", () => stopAll());
-  }
+  liveMediaHandlers();
+}
+function liveMediaHandlers() {
+  if (!("mediaSession" in navigator)) return;
+  navigator.mediaSession.setActionHandler("nexttrack", () => skip());
+  navigator.mediaSession.setActionHandler("play", () => resumeAll());
+  navigator.mediaSession.setActionHandler("pause", () => pauseAll());
+  navigator.mediaSession.setActionHandler("stop", () => stopAll());
+}
+// Live = P3 as it airs. Forfra = this morning's show from the start (forfra.js).
+async function showTab(tab) {
+  store.set("tab", tab);
+  const ffTab = tab === "forfra";
+  $("tabLive").classList.toggle("on", !ffTab);
+  $("tabForfra").classList.toggle("on", ffTab);
+  $("liveTop").classList.toggle("hidden", ffTab);
+  $("chainBox").classList.toggle("hidden", ffTab);
+  $("forfra").classList.toggle("hidden", !ffTab);
+  if (ffTab && mode !== "off") await stopAll();
+  if (!ffTab && typeof ffStop === "function" && ff.state !== "off") await ffStop();
+  if (!ffTab) liveMediaHandlers();
 }
 log(`P3 DJ version ${VERSION}`);
 $("ver").textContent = "v" + VERSION;
@@ -595,4 +633,4 @@ $("update").onclick = () => location.replace(location.pathname + "?v=" + Date.no
 checkForUpdate();
 setInterval(checkForUpdate, 10 * 60 * 1000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForUpdate(); });
-init().catch((e) => { log(e.message); status(e.message); });
+window.addEventListener("DOMContentLoaded", () => init().catch((e) => { log(e.message); status(e.message); }));
