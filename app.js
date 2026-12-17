@@ -1,5 +1,5 @@
 // P3 DJ: listen to P3 live, skip a song to Spotify, come back when the hosts do.
-const VERSION = 18;   // bump together with the ?v= in index.html so phones fetch the new file
+const VERSION = 19;   // bump together with the ?v= in index.html so phones fetch the new file
 const CFG = window.P3DJ_CONFIG;
 const REDIRECT = location.origin + location.pathname;
 const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state user-read-playback-state";
@@ -125,19 +125,19 @@ async function phoneDevice() {
 // 1. Try the phone's remembered device id anyway: Spotify can often wake it.
 // 2. Otherwise open the Spotify app (that's what wakes it), wait for the phone to show up,
 //    then start the music there. You land in Spotify; P3 DJ keeps running behind it.
-async function startOnPhone(target) {
+async function startOnPhone(target, start = (id) => startMusic(id, target)) {
   let dev = await phoneDevice();
-  if (dev) return { name: dev.name, len: await startMusic(dev.id, target) };
+  if (dev) return { name: dev.name, len: await start(dev.id) };
   const known = store.get("phoneId");
   if (known) {
-    try { const len = await startMusic(known, target); log("Woke Spotify on your phone."); return { name: store.get("phoneName") || "your phone", len }; }
+    try { const len = await start(known); log("Woke Spotify on your phone."); return { name: store.get("phoneName") || "your phone", len }; }
     catch (e) { log("Spotify on your phone is asleep, opening it…"); }
   }
   location.href = "intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.spotify.music;end";
   for (let i = 0; i < 20; i++) {
     await new Promise((r) => setTimeout(r, 1000));
     try { dev = await phoneDevice(); } catch { dev = null; }
-    if (dev) return { name: dev.name, len: await startMusic(dev.id, target) };
+    if (dev) return { name: dev.name, len: await start(dev.id) };
   }
   throw new Error("Spotify didn't show up on your phone. Open Spotify, play anything for a second, then skip again.");
 }
@@ -238,6 +238,11 @@ function render() {
     $("now").textContent = songPlaying() ? `${song.artist} · ${song.track || ""}` : "P3 live";
     btn.disabled = false;
     btn.textContent = "Skip song";
+  } else if (manual) {
+    $("source").textContent = "Your Spotify";
+    $("now").textContent = (spState && spState.name ? spState.name : "Your music") + " · back button: P3";
+    btn.disabled = false;
+    btn.textContent = "Back to P3";
   } else {
     const left = Math.max(0, Math.round(returnAt - Date.now() / 1000));
     $("source").textContent = "Your Spotify";
@@ -249,7 +254,7 @@ function render() {
     const s = mode === "p3" && songPlaying();
     navigator.mediaSession.metadata = new MediaMetadata({
       title: s ? `${song.artist} - ${song.track}` : "P3 live",
-      artist: s ? "Press next to skip to your music" : "P3 DJ",
+      artist: s ? "Next: skip this song · Back: your Spotify" : "P3 DJ · Back: your Spotify",
       artwork: [{ src: "icon.svg", sizes: "512x512", type: "image/svg+xml" }],
     });
   }
@@ -277,6 +282,7 @@ async function skip() {
   const now = Date.now() / 1000;
   skipStartedAt = now;
   matchedReturn = false;
+  manual = false; spState = null;
   skipping = songPlaying() ? song : null;
   returnAt = Math.max(skipping ? skipping.end : now + UNKNOWN_SONG_S, now + MIN_HOLD_S);
   if (skipping && !skipping.startKnown) log("Opened mid-song, so the return time is a guess.");
@@ -348,11 +354,14 @@ async function startMusic(deviceId, target = 0) {
 }
 const fmtLen = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
-async function backToP3(reason) {
+async function backToP3(reason, point) {
   if (mode !== "spotify") return;
   mode = "returning";
+  manual = false; spState = null;
   log(reason);
   try { await api("/me/player/pause", { method: "PUT" }); } catch (e) { log("Couldn't pause Spotify: " + e.message); }
+  // Remember the song and the spot, so the back button can pick it up again later.
+  try { resumePoint = point || spotifyPoint(await api("/me/player")) || resumePoint; } catch {}
   skipping = null;
   await playP3();
 }
@@ -363,7 +372,7 @@ async function backToP3(reason) {
 const ADOPT_WINDOW_S = 30;
 const sinceSkip = () => Date.now() / 1000 - skipStartedAt;
 function onNewSong(prev) {
-  if (mode !== "spotify" || (skipping && song.title === skipping.title)) return;
+  if (mode !== "spotify" || manual || (skipping && song.title === skipping.title)) return;
   if (sinceSkip() < ADOPT_WINDOW_S) {
     skipping = song;
     returnAt = Math.max(song.end, skipStartedAt + MIN_HOLD_S);
@@ -379,6 +388,92 @@ function onNewSong(prev) {
     backToP3("P3 started a new song, back to P3.");
   }
 }
+
+// ---------- Back button: flip between P3 and your Spotify ----------
+// The car's back button switches between live P3 and your Spotify, as often as you like.
+// Spotify picks up the same song where you left it, so flipping never skips a song of yours.
+// While P3 plays, Chrome gets the car's buttons. While Spotify plays, Spotify gets them, so the
+// back press lands in Spotify (which restarts the song or goes to the one before). We watch
+// Spotify for that, put the song back where it was, and switch to P3.
+let manual = false;       // on Spotify by choice: stays there until you flip back
+let resumePoint = null;   // { uri, context, ms, name }: where your Spotify was when you left it
+let spState = null;       // last look at Spotify while it plays: { uri, ms, len, at, playing, name, context }
+let spBefore = null;      // the song Spotify played before the current one
+let spBusy = false;
+const spotifyPoint = (r) => r && r.item ? { uri: r.item.uri, context: r.context?.uri || null, ms: r.progress_ms || 0,
+  len: r.item.duration_ms || 0, name: `${r.item.artists?.[0]?.name || ""} - ${r.item.name}` } : null;
+
+async function flip() {
+  if (mode === "off") return playP3();
+  if (mode === "spotify") return backToP3("Back button: P3 live. Your Spotify song waits where it was.");
+  if (mode !== "p3") return;
+  paused = false;
+  mode = "spotify"; manual = true; skipping = null; returnAt = Infinity; spState = null;
+  p3.pause();
+  render();
+  const pt = resumePoint;
+  try {
+    const { name } = await startOnPhone(0, pt ? (id) => resumeSpotify(id, pt) : undefined);
+    log(pt ? `Back button: your Spotify, picking up ${pt.name} at ${fmtLen(pt.ms / 1000)} on ${name}.`
+           : `Back button: your Spotify on ${name}.`);
+  } catch (e) {
+    log(e.message); status(e.message);
+    mode = "p3"; manual = false; if (p3.paused) p3.play().catch(() => {}); render();
+  }
+}
+
+// Carry on with the song you left, at the same spot. If Spotify still has it loaded (paused),
+// a plain play does it. Otherwise start it again from the playlist it came from.
+async function resumeSpotify(deviceId, pt) {
+  const url = `/me/player/play?device_id=${deviceId}`;
+  let r = null;
+  try { r = await api("/me/player"); } catch {}
+  if (r && r.item && r.item.uri === pt.uri && r.device && r.device.id === deviceId) {
+    if (Math.abs((r.progress_ms || 0) - pt.ms) > 3000)
+      await api(`/me/player/seek?position_ms=${Math.round(pt.ms)}&device_id=${deviceId}`, { method: "PUT" }).catch(() => {});
+    await api(url, { method: "PUT" });
+    return null;
+  }
+  if (pt.context && /^spotify:(playlist|album):/.test(pt.context)) {
+    try {
+      await api(url, { method: "PUT", body: JSON.stringify({ context_uri: pt.context, offset: { uri: pt.uri }, position_ms: Math.round(pt.ms) }) });
+      return null;
+    } catch (e) { if (/\b404\b|device/i.test(e.message)) throw e; }
+  }
+  if (!pool.length) await loadPool().catch(() => {});
+  await api(url, { method: "PUT", body: JSON.stringify({ uris: [pt.uri, ...nextSongs(9).filter((u) => u !== pt.uri)], position_ms: Math.round(pt.ms) }) });
+  return null;
+}
+
+// While your Spotify plays, look every 2 s for a back press: the same song jumping to its start,
+// or Spotify going to the song before. Next presses (a new song) are left alone.
+async function watchSpotify() {
+  if (mode !== "spotify" || paused || spBusy) return;
+  spBusy = true;
+  try {
+    const r = await api("/me/player");
+    if (mode !== "spotify" || !r || !r.item) return;
+    const cur = { ...spotifyPoint(r), at: Date.now(), playing: r.is_playing };
+    const prev = spState;
+    if (prev && prev.playing && cur.playing) {
+      const expect = prev.ms + (cur.at - prev.at);   // where the song should be now
+      const midSong = expect < prev.len - 4000;      // not just the song ending (or repeating)
+      const restarted = cur.uri === prev.uri && cur.ms < 6000 && expect > cur.ms + 8000 && midSong;
+      const wentBack = cur.uri !== prev.uri && cur.uri === spBefore && midSong;
+      if (restarted || wentBack) {
+        spState = null;
+        await backToP3("Back button (pressed in Spotify): P3 live. Your song waits where it was.",
+          { ...prev, ms: Math.max(0, Math.min(expect, prev.len - 2000)) });
+        return;
+      }
+    }
+    if (prev && cur.uri !== prev.uri) spBefore = prev.uri;
+    spState = cur;
+    if (manual) render();
+  } catch (e) { console.warn("spotify watch", e); }
+  finally { spBusy = false; }
+}
+setInterval(watchSpotify, 2000);
 
 // ---------- Staying awake ----------
 // Android freezes Chrome tabs in the background once they stop playing sound, and during a
@@ -478,6 +573,7 @@ const volume = () => Number($("volume").value) / 100;
 async function pauseAll() {
   if (mode === "off" || paused) return;
   paused = true;
+  spState = null;
   if (mode === "spotify") { try { await api("/me/player/pause", { method: "PUT" }); } catch (e) { log(e.message); } }
   else p3.pause();
   render();
@@ -486,6 +582,7 @@ async function resumeAll() {
   if (mode === "off") return playP3();
   if (!paused) return;
   paused = false;
+  spState = null;
   if (mode === "spotify") { try { await api("/me/player/play", { method: "PUT" }); } catch (e) { log(e.message); } }
   else await playP3();
   render();
@@ -494,7 +591,7 @@ async function stopAll() {
   if (mode === "spotify") { try { await api("/me/player/pause", { method: "PUT" }); } catch (e) { log(e.message); } }
   p3.pause(); p3.removeAttribute("src"); p3.load();
   clearInterval(pollTimer);
-  mode = "off"; paused = false; skipping = null;
+  mode = "off"; paused = false; skipping = null; manual = false; spState = null;
   releaseAwake();
   $("now").textContent = "Stopped";
   render();
@@ -595,6 +692,7 @@ async function init() {
 function liveMediaHandlers() {
   if (!("mediaSession" in navigator)) return;
   navigator.mediaSession.setActionHandler("nexttrack", () => skip());
+  navigator.mediaSession.setActionHandler("previoustrack", () => flip());
   navigator.mediaSession.setActionHandler("play", () => resumeAll());
   navigator.mediaSession.setActionHandler("pause", () => pauseAll());
   navigator.mediaSession.setActionHandler("stop", () => stopAll());
