@@ -13,6 +13,7 @@ const ff = {
   songs: [], logDate: null, logAt: 0, events: 0,
   song: null,         // the P3 song being replaced
   returnAt: 0, resumeAt: 0, spotifyTrack: null, handled: new Set(),
+  manual: false,      // on your Spotify by choice (back button): stays until you press back again
 };
 const ffAudio = $("ffAudio");
 const lead = () => Number(store.get("ffLead") || "4");   // extra seconds to switch early (P3's info lags)
@@ -127,7 +128,7 @@ async function ffTick() {
 async function ffSwap(s) {
   ff.handled.add(s.title + s.start);
   ffAudio.pause();
-  ff.state = "spotify"; ff.song = s; ff.busy = true; ff.spotifyName = null;
+  ff.state = "spotify"; ff.song = s; ff.busy = true; ff.spotifyName = null; ff.manual = false; spState = null;
   ff.returnAt = Date.now() / 1000 + 180;
   ffRender();
   try {
@@ -152,6 +153,8 @@ async function ffWatchSpotify(first) {
       const r = await api("/me/player");
       if (r && r.item && r.is_playing) {
         ff.spotifyTrack = r.item.id;
+        ff.spotifyName = `${r.item.artists?.[0]?.name || ""} - ${r.item.name}`;
+        if (ff.manual) return;   // on Spotify by choice: no return time
         ff.returnAt = Date.now() / 1000 + (r.item.duration_ms - r.progress_ms) / 1000 - 0.8;
         ff.spotifyName = `${r.item.artists?.[0]?.name || ""} - ${r.item.name}`;
         return;
@@ -172,9 +175,12 @@ async function ffAfterYourSong() {
   }
   await ffBackToShow(s.end, "Your song is over, back to the show.");
 }
-async function ffBackToShow(t, why) {
+async function ffBackToShow(t, why, point) {
   log(why);
+  ff.manual = false; spState = null;
   try { await api("/me/player/pause", { method: "PUT" }); } catch (e) { log("Couldn't pause Spotify: " + e.message); }
+  // Remember your song and the spot, so the back button can pick it up again.
+  try { resumePoint = point || spotifyPoint(await api("/me/player")) || resumePoint; } catch {}
   ff.song = null;
   await ffPlayFrom(t);
 }
@@ -217,7 +223,7 @@ async function ffStop() {
   if (ff.state === "spotify" || (ff.state === "paused" && ff.pausedFrom === "spotify")) { try { await api("/me/player/pause", { method: "PUT" }); } catch {} }
   if (ff.hls) { ff.hls.destroy(); ff.hls = null; }
   ffAudio.pause(); ffAudio.removeAttribute("src");
-  ff.state = "off"; ff.song = null;
+  ff.state = "off"; ff.song = null; ff.manual = false;
   if (ffWake) { ffWake.release().catch(() => {}); ffWake = null; }
   ffRender();
 }
@@ -249,7 +255,7 @@ function ffRender() {
     const left = Math.max(0, Math.round(ff.returnAt - Date.now() / 1000));
     $("ffSource").textContent = "Your Spotify";
     $("ffNow").textContent = (ff.spotifyName ? ff.spotifyName : "Your music") + (ff.song ? `\ninstead of ${ff.song.artist} - ${ff.song.track}` : "");
-    $("ffBig").textContent = ff.state === "paused" ? "Paused" : `Back to the show (${fmtLen(left)})`;
+    $("ffBig").textContent = ff.state === "paused" ? "Paused" : ff.manual ? "Back to the show" : `Back to the show (${fmtLen(left)})`;
     $("ffBig").className = "back";
   } else {
     const t = showTime(), behind = Math.max(0, Date.now() / 1000 - t);
@@ -273,7 +279,32 @@ function ffMediaHandlers() {
   navigator.mediaSession.setActionHandler("play", ffResume);
   navigator.mediaSession.setActionHandler("pause", ffPause);
   navigator.mediaSession.setActionHandler("stop", ffStop);
+  navigator.mediaSession.setActionHandler("previoustrack", () => ffFlip());
   navigator.mediaSession.setActionHandler("nexttrack", () => ff.state === "spotify" ? api("/me/player/next", { method: "POST" }).then(() => setTimeout(() => ffWatchSpotify(true), 500)) : ffSkipNow());
+}
+// Back button: flip between the show and your Spotify. The show waits where it was, and your
+// Spotify song picks up where you left it (app.js remembers it and spots back presses in Spotify).
+async function ffFlip(point) {
+  if (ff.state === "off") return ffStart();
+  if (ff.state === "spotify") {
+    const t = ff.song ? (ff.song.end ?? showTime()) : showTime();
+    return ffBackToShow(t, "Back button: back to the show. Your Spotify song waits where it was.", point);
+  }
+  if (ff.state !== "show" || ff.busy) return;
+  ffAudio.pause();
+  ff.state = "spotify"; ff.manual = true; ff.song = null; ff.returnAt = Infinity; ff.busy = true; spState = null;
+  ff.spotifyName = resumePoint ? resumePoint.name : null;
+  ffRender();
+  const pt = resumePoint;
+  try {
+    const { name } = await startOnPhone(0, pt ? (id) => resumeSpotify(id, pt) : undefined);
+    log(pt ? `Back button: your Spotify, picking up ${pt.name} at ${fmtLen(pt.ms / 1000)} on ${name}. The show waits at ${clock(showTime())}.`
+           : `Back button: your Spotify on ${name}. The show waits at ${clock(showTime())}.`);
+  } catch (e) {
+    log(e.message); status(e.message);
+    ff.state = "show"; ff.manual = false; ffAudio.play().catch(() => {});
+  } finally { ff.busy = false; }
+  ffRender();
 }
 // Big button during the show: jump to your music right away (a song P3 didn't announce, a dull bit).
 async function ffSkipNow() {
@@ -289,6 +320,7 @@ function ffInit() {
   $("ffFit").checked = store.get("ffFit") !== "0";
   $("ffFit").onchange = () => store.set("ffFit", $("ffFit").checked ? "1" : "0");
   $("ffBig").onclick = () => ff.state === "off" ? ffStart() : ff.state === "show" ? ffSkipNow()
+    : ff.state === "spotify" && ff.manual ? ffFlip()
     : ff.state === "spotify" && ff.song ? ffBackToShow(ff.song.end ?? showTime(), "You went back to the show.") : ffResume();
   $("ffPlayPause").onclick = () => (ff.state === "show" || ff.state === "spotify" ? ffPause() : ffResume());
   $("ffStop").onclick = ffStop;
