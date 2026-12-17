@@ -15,7 +15,7 @@ const ff = {
   returnAt: 0, resumeAt: 0, spotifyTrack: null, handled: new Set(),
 };
 const ffAudio = $("ffAudio");
-const lead = () => Number(store.get("ffLead") || "4");   // extra seconds to switch early (P3's info lags)
+const lead = () => Number(store.get("ffLeadS") ?? "15");   // extra seconds to switch early (P3's info lags). New key so everyone starts at 15
 const cphDate = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Copenhagen" }).format(new Date());
 const clock = (t) => new Date(t * 1000).toLocaleTimeString("da-DK", { timeZone: "Europe/Copenhagen", hour: "2-digit", minute: "2-digit" });
 
@@ -319,7 +319,7 @@ function ffInit() {
     catch (e) { log("Couldn't skip on Spotify: " + e.message); }
   };
   $("ffP3Song").onclick = () => ff.song && ffBackToShow(ff.song.start, "Playing P3's song after all.");
-  const nudge = (d) => { store.set("ffLead", String(Math.max(-10, Math.min(30, lead() + d)))); ff.songs = []; ffLoadLog(true); ffRender(); };
+  const nudge = (d) => { store.set("ffLeadS", String(Math.max(-10, Math.min(30, lead() + d)))); ff.songs = []; ffLoadLog(true); ffRender(); };
   $("ffEarlier").onclick = () => nudge(3);
   $("ffLater").onclick = () => nudge(-3);
   ffLoadLog(true);
