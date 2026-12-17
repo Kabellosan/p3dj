@@ -43,7 +43,10 @@ LIVE_LAG_S = 25                   # DR's newest segments may not exist yet
 MIN_SONG_S = 60                   # shorter music is a jingle or a bed, not a song
 SPEECH_BLIP_S = 1.5               # shorter "speech" inside music is a sung line
 GAP_S = 3.0                       # silence/noise this short inside music is still the song
-WAIT_MAX_S = 100 * 60             # GitHub jobs stop after 6 h; the show takes 4 h 15
+WAIT_MAX_S = 90 * 60              # GitHub jobs stop after 6 h; the show takes 4 h 15
+RELAY_FROM_S = 14 * 3600          # a run this close to the next show keeps a chain of runs going until it
+RELAY_NAP_S = int(5.5 * 3600)     # each link sleeps at most this long
+RELAY_EXIT = 75                   # exit code: "start a fresh run of me"
 
 
 def iso(t: float) -> str:
@@ -211,30 +214,39 @@ def main() -> None:
         live = day == now.date() and now < dt.datetime.combine(day, dt.time.fromisoformat(span[1]), CPH)
         return run_day(day, span, out_dir, seg(), live, do_push)
 
-    # Auto. GitHub starts scheduled jobs late and unpredictably, so it runs often and decides here.
-    now = dt.datetime.now(CPH)
-    today = now.date()
-    start = dt.datetime.combine(today, dt.time.fromisoformat(SHOW[0]), CPH)
-    end = dt.datetime.combine(today, dt.time.fromisoformat(SHOW[1]), CPH)
-
+    # Auto. GitHub starts scheduled jobs here hours late, so runs come hourly and the script decides.
     def pending(d: dt.date) -> bool:
         p = out_dir / f"{d.isoformat()}-audio.json"
         return not p.exists() or not json.loads(p.read_text()).get("done")
 
-    # 1. Missed shows from the past 6 days (DR keeps about a week).
-    for n in range(6, 0, -1):
+    now = dt.datetime.now(CPH)
+    today = now.date()
+    show_end = lambda d: dt.datetime.combine(d, dt.time.fromisoformat(SHOW[1]), CPH)
+    # 1. Shows that are over and not done: the past 6 days (DR keeps about a week) and today.
+    for n in range(6, -1, -1):
         d = today - dt.timedelta(n)
-        if d.weekday() < 5 and pending(d):
+        if d.weekday() < 5 and pending(d) and show_end(d) <= now:
             run_day(d, SHOW, out_dir, seg(), False, do_push)
-    # 2. Today's show: wait for it if it's close, then follow it live (or finish it if it's over).
-    if today.weekday() < 5 and pending(today):
-        wait = (start - dt.datetime.now(CPH)).total_seconds()
-        if wait > WAIT_MAX_S:
-            print(f"Today's show starts in {wait / 3600:.1f} h, too far ahead to wait. Exiting."); return
-        if wait > 0:
-            print(f"Waiting {wait / 60:.0f} min for the show.", flush=True)
-            time.sleep(wait)
-        run_day(today, SHOW, out_dir, seg(), dt.datetime.now(CPH) < end, do_push)
+    # 2. The next show (today's if it isn't over): follow it if it's on or close, else hand over.
+    day = today if now < show_end(today) else today + dt.timedelta(1)
+    while day.weekday() >= 5:
+        day += dt.timedelta(1)
+    if not pending(day):
+        print("Nothing more to do."); return
+    start = dt.datetime.combine(day, dt.time.fromisoformat(SHOW[0]), CPH)
+    end = dt.datetime.combine(day, dt.time.fromisoformat(SHOW[1]), CPH)
+    wait = (start - dt.datetime.now(CPH)).total_seconds()
+    if wait > WAIT_MAX_S:
+        if wait > RELAY_FROM_S:
+            print(f"Next show ({day}) starts in {wait / 3600:.1f} h. A later run will pick it up."); return
+        nap = min(wait - WAIT_MAX_S, RELAY_NAP_S)
+        print(f"Next show ({day}) starts in {wait / 3600:.1f} h. Sleeping {nap / 3600:.1f} h, then handing over to a fresh run.", flush=True)
+        time.sleep(nap)
+        sys.exit(RELAY_EXIT)   # the workflow starts a new run (GitHub ends any job after 6 h)
+    if wait > 0:
+        print(f"Waiting {wait / 60:.0f} min for the show.", flush=True)
+        time.sleep(wait)
+    run_day(day, SHOW, out_dir, seg(), dt.datetime.now(CPH) < end, do_push)
     print("Nothing more to do.")
 
 
