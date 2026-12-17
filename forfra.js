@@ -11,11 +11,16 @@ const ff = {
   state: "off",       // off | show | spotify | paused
   hls: null, baseT: 0, anchor: null,
   songs: [], logDate: null, logAt: 0, events: 0,
+  fromAudio: false,   // beta: song times found in the show's audio (tools/p3hosts.py) instead of P3's song info
   song: null,         // the P3 song being replaced
   returnAt: 0, resumeAt: 0, spotifyTrack: null, handled: new Set(),
 };
 const ffAudio = $("ffAudio");
-const lead = () => Number(store.get("ffLeadS") ?? "15");   // extra seconds to switch early (P3's info lags). New key so everyone starts at 15
+const beta = () => store.get("ffBeta") === "1";
+// Extra seconds to switch early. P3's song info lags, so that needs 15 s; times found in the audio are
+// exact, so the beta only comes back 1 s before the hosts' first word. Separate keys, separate nudges.
+const leadKey = () => (beta() ? "ffBetaLeadS" : "ffLeadS");
+const lead = () => Number(store.get(leadKey()) ?? (beta() ? "1" : "15"));
 const cphDate = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Copenhagen" }).format(new Date());
 const clock = (t) => new Date(t * 1000).toLocaleTimeString("da-DK", { timeZone: "Europe/Copenhagen", hour: "2-digit", minute: "2-digit" });
 
@@ -92,15 +97,30 @@ function ffSongsFrom(events) {
   if (cur) out.push(cur);
   return out;
 }
+// Beta: songs found in the audio after the show. Exact times, so no lag to make up for: start at the
+// music, come back just before the hosts' first word. Titles come from P3's song info when we have it.
+function ffSongsFromAudio(found, icy) {
+  return found.map((x) => {
+    const start = Date.parse(x.start) / 1000, end = Date.parse(x.end) / 1000;
+    const named = icy.find((s) => s.start + lead() >= start - 30 && s.start + lead() < end);   // icy times already moved by lead()
+    return { title: "audio " + x.start, start, end: end - lead(), ...(named ? parseSong(named.title) : { artist: "P3's song", track: "" }) };
+  });
+}
 async function ffLoadLog(force) {
   const date = cphDate();
   if (!force && ff.logDate === date && Date.now() - ff.logAt < 60000) return;
   ff.logAt = Date.now();
+  const getJson = async (name) => {
+    const r = await fetch(`${FF.LOG}${name}.json?t=${Date.now()}`, { cache: "no-store" });
+    return r.status === 404 ? null : r.json();
+  };
   try {
-    const r = await fetch(`${FF.LOG}${date}.json?t=${Date.now()}`, { cache: "no-store" });
-    if (r.status === 404) { ff.songs = []; ff.events = 0; ff.logDate = date; return; }
-    const events = await r.json();
-    ff.songs = ffSongsFrom(events); ff.events = events.length; ff.logDate = date;
+    const events = (await getJson(date)) || [];
+    const found = beta() ? await getJson(date + "-audio").catch(() => null) : null;
+    ff.events = events.length; ff.logDate = date;
+    ff.fromAudio = !!(found && found.songs && found.songs.length);
+    ff.songs = ff.fromAudio ? ffSongsFromAudio(found.songs, ffSongsFrom(events)) : ffSongsFrom(events);
+    if (ff.fromAudio) ff.events = ff.events || ff.songs.length;
   } catch (e) { log("Couldn't load today's song list: " + e.message); }
   ffRender();
 }
@@ -191,8 +211,10 @@ async function ffStart() {
   if (start > liveEdge()) return log("That time hasn't happened yet today.");
   ff.handled.clear();
   if (!pool.length) loadPool().catch((e) => log(e.message));
-  if (!ff.events) log("No song list for today yet (it's made on weekday mornings from 05:55), so P3's songs will play.");
-  else log(`Today's song list has ${ff.songs.length} songs.`);
+  if (beta() && ff.fromAudio) log(`Beta: today's ${ff.songs.length} songs were found in the show's audio, so you come back as the hosts start talking.`);
+  else if (beta()) log("Beta: today's show hasn't been checked yet (that happens after 10:10), so using P3's song info.");
+  if (!ff.events) log("No song list for today yet, so P3's songs will play.");
+  else if (!ff.fromAudio) log(`Today's song list has ${ff.songs.length} songs.`);
   await ffPlayFrom(start);
   ffMediaHandlers();
 }
@@ -245,7 +267,7 @@ document.addEventListener("visibilitychange", () => {
 function ffRender() {
   if (ff.state === "off") {
     $("ffSource").textContent = "Go' morgen P3 from the start";
-    $("ffNow").textContent = ff.events ? `Today's list: ${ff.songs.length} P3 songs swapped for yours` : "No song list for today yet";
+    $("ffNow").textContent = ff.events ? `Today's list: ${ff.songs.length} P3 songs swapped for yours${ff.fromAudio ? " (beta: found in the audio)" : ""}` : "No song list for today yet";
     $("ffBig").textContent = `Play from ${$("ffStartAt").value || "06:00"}`;
     $("ffBig").className = "go";
   } else if (ff.state === "spotify" || (ff.state === "paused" && ff.pausedFrom === "spotify")) {
@@ -265,7 +287,7 @@ function ffRender() {
   $("ffPlayPause").textContent = playing ? "⏸" : "▶";
   $("ffNext").disabled = ff.state !== "spotify";
   $("ffP3Song").classList.toggle("hidden", ff.state !== "spotify" || !ff.song);
-  $("ffLeadVal").textContent = `${lead()} s early`;
+  $("ffLeadVal").textContent = beta() ? `back ${lead()} s before the hosts talk` : `${lead()} s early`;
   if ("mediaSession" in navigator && ff.state !== "off") {
     navigator.mediaSession.metadata = new MediaMetadata({ title: $("ffNow").textContent.split("\n")[0], artist: "P3 DJ Forfra",
       artwork: [{ src: "icon.svg", sizes: "512x512", type: "image/svg+xml" }] });
@@ -319,9 +341,15 @@ function ffInit() {
     catch (e) { log("Couldn't skip on Spotify: " + e.message); }
   };
   $("ffP3Song").onclick = () => ff.song && ffBackToShow(ff.song.start, "Playing P3's song after all.");
-  const nudge = (d) => { store.set("ffLeadS", String(Math.max(-10, Math.min(30, lead() + d)))); ff.songs = []; ffLoadLog(true); ffRender(); };
-  $("ffEarlier").onclick = () => nudge(3);
-  $("ffLater").onclick = () => nudge(-3);
+  const nudge = (d) => { store.set(leadKey(), String(Math.max(-10, Math.min(30, lead() + d)))); ff.songs = []; ffLoadLog(true); ffRender(); };
+  $("ffEarlier").onclick = () => nudge(beta() ? 1 : 3);
+  $("ffLater").onclick = () => nudge(beta() ? -1 : -3);
+  $("ffBeta").checked = beta();
+  $("ffBeta").onchange = () => {
+    store.set("ffBeta", $("ffBeta").checked ? "1" : "0");
+    log($("ffBeta").checked ? "Beta on: song times found in the show's audio, when today's show has been checked." : "Beta off: song times from P3's song info.");
+    ff.songs = []; ff.handled.clear(); ffLoadLog(true);
+  };
   ffLoadLog(true);
   ffRender();
 }
