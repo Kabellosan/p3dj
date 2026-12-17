@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -45,7 +46,8 @@ SPEECH_BLIP_S = 1.5               # shorter "speech" inside music is a sung line
 GAP_S = 3.0                       # silence/noise this short inside music is still the song
 WAIT_MAX_S = 90 * 60              # GitHub jobs stop after 6 h; the show takes 4 h 15
 RELAY_FROM_S = 14 * 3600          # a run this close to the next show keeps a chain of runs going until it
-RELAY_NAP_S = int(5.5 * 3600)     # each link sleeps at most this long
+RELAY_NAP_S = int(5.5 * 3600)     # each link runs at most this long in all (catching up counts)
+STARTED = time.time()
 RELAY_EXIT = 75                   # exit code: "start a fresh run of me"
 
 
@@ -93,6 +95,15 @@ class Stream:
     def url(s: int) -> str:
         return f"{BASE}{s // 2000 + 1:05d}/seg_96000-{s:08d}.ts"
 
+    def fetch(self, s: int) -> bytes:
+        try:
+            return get(self.url(s))
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            print(f"  segment {s} missing in DR's archive", flush=True)
+            return b""
+
     def detect(self, a: float, b: float, seg) -> tuple[list[tuple[str, float, float]], float, float]:
         """Run the detector on [a, b). Returns labelled parts and the exact span covered."""
         first, last = self.seg_at(a), self.seg_at(b) - 1
@@ -101,7 +112,14 @@ class Stream:
             for c in range(first, last + 1, CHUNK):
                 nums = range(c, min(c + CHUNK, last + 1))
                 ts_file, wav = Path(tmp, "chunk.ts"), Path(tmp, "chunk.wav")
-                ts_file.write_bytes(b"".join(self.pool.map(lambda s: get(self.url(s)), nums)))
+                data = list(self.pool.map(self.fetch, nums))
+                # DR's archive has the odd missing segment: stand in a neighbour so the times stay right.
+                if not any(data):
+                    raise IOError("DR's stream has no audio here")
+                for i in range(len(data)):
+                    if not data[i]:
+                        data[i] = data[i - 1] if i and data[i - 1] else next(x for x in data[i:] if x)
+                ts_file.write_bytes(b"".join(data))
                 subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(ts_file), "-ac", "1", "-ar", "16000", str(wav)], check=True)
                 start = self.seg_time(c)
                 parts += [(lab, start + float(x), start + float(y)) for lab, x, y in seg(str(wav))]
@@ -226,7 +244,10 @@ def main() -> None:
     for n in range(6, -1, -1):
         d = today - dt.timedelta(n)
         if d.weekday() < 5 and pending(d) and show_end(d) <= now:
-            run_day(d, SHOW, out_dir, seg(), False, do_push)
+            try:
+                run_day(d, SHOW, out_dir, seg(), False, do_push)
+            except Exception as e:   # one bad day mustn't stop the live run for the next show
+                print(f"{d}: failed ({e}), will retry next run.", flush=True)
     # 2. The next show (today's if it isn't over): follow it if it's on or close, else hand over.
     day = today if now < show_end(today) else today + dt.timedelta(1)
     while day.weekday() >= 5:
@@ -239,7 +260,7 @@ def main() -> None:
     if wait > WAIT_MAX_S:
         if wait > RELAY_FROM_S:
             print(f"Next show ({day}) starts in {wait / 3600:.1f} h. A later run will pick it up."); return
-        nap = min(wait - WAIT_MAX_S, RELAY_NAP_S)
+        nap = max(0, min(wait - WAIT_MAX_S, RELAY_NAP_S - (time.time() - STARTED)))
         print(f"Next show ({day}) starts in {wait / 3600:.1f} h. Sleeping {nap / 3600:.1f} h, then handing over to a fresh run.", flush=True)
         time.sleep(nap)
         sys.exit(RELAY_EXIT)   # the workflow starts a new run (GitHub ends any job after 6 h)
