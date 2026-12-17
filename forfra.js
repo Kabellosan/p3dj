@@ -11,12 +11,12 @@ const ff = {
   state: "off",       // off | show | spotify | paused
   hls: null, baseT: 0, anchor: null,
   songs: [], logDate: null, logAt: 0, events: 0,
-  fromAudio: false,   // beta: song times found in the show's audio (tools/p3hosts.py) instead of P3's song info
+  fromAudio: false, audioUntil: 0,   // beta: song times found in the show's audio (tools/p3hosts.py) instead of P3's song info
   song: null,         // the P3 song being replaced
   returnAt: 0, resumeAt: 0, spotifyTrack: null, handled: new Set(),
 };
 const ffAudio = $("ffAudio");
-const beta = () => store.get("ffBeta") === "1";
+const beta = () => store.get("ffBeta") !== "0";   // on unless switched off
 // Extra seconds to switch early. P3's song info lags, so that needs 15 s; times found in the audio are
 // exact, so the beta only comes back 1 s before the hosts' first word. Separate keys, separate nudges.
 const leadKey = () => (beta() ? "ffBetaLeadS" : "ffLeadS");
@@ -99,12 +99,16 @@ function ffSongsFrom(events) {
 }
 // Beta: songs found in the audio after the show. Exact times, so no lag to make up for: start at the
 // music, come back just before the hosts' first word. Titles come from P3's song info when we have it.
+// While the show is on, the audio has been checked up to `until` (a few minutes behind live): a song
+// still playing there has no end yet, and past it P3's song info is used.
 function ffSongsFromAudio(found, icy) {
-  return found.map((x) => {
-    const start = Date.parse(x.start) / 1000, end = Date.parse(x.end) / 1000;
-    const named = icy.find((s) => s.start + lead() >= start - 30 && s.start + lead() < end);   // icy times already moved by lead()
-    return { title: "audio " + x.start, start, end: end - lead(), ...(named ? parseSong(named.title) : { artist: "P3's song", track: "" }) };
+  const until = Date.parse(found.until) / 1000 || Infinity;
+  const songs = found.songs.map((x) => {
+    const start = Date.parse(x.start) / 1000, end = x.end ? Date.parse(x.end) / 1000 : null;
+    const named = icy.find((s) => s.start + lead() >= start - 30 && s.start + lead() < (end ?? until));   // icy times already moved by lead()
+    return { title: "audio " + x.start, start, end: end == null ? null : end - lead(), ...(named ? parseSong(named.title) : { artist: "P3's song", track: "" }) };
   });
+  return songs.concat(icy.filter((s) => s.start > until));
 }
 async function ffLoadLog(force) {
   const date = cphDate();
@@ -119,7 +123,8 @@ async function ffLoadLog(force) {
     const found = beta() ? await getJson(date + "-audio").catch(() => null) : null;
     ff.events = events.length; ff.logDate = date;
     ff.fromAudio = !!(found && found.songs && found.songs.length);
-    ff.songs = ff.fromAudio ? ffSongsFromAudio(found.songs, ffSongsFrom(events)) : ffSongsFrom(events);
+    ff.audioUntil = ff.fromAudio ? (found.done ? Infinity : Date.parse(found.until) / 1000) : 0;
+    ff.songs = ff.fromAudio ? ffSongsFromAudio(found, ffSongsFrom(events)) : ffSongsFrom(events);
     if (ff.fromAudio) ff.events = ff.events || ff.songs.length;
   } catch (e) { log("Couldn't load today's song list: " + e.message); }
   ffRender();
@@ -137,6 +142,7 @@ async function ffTick() {
     if (s && !ff.handled.has(s.title + s.start)) return ffSwap(s);
     if (ffAudio.ended || (ffAudio.paused && !ff.busy && !ff.loading)) ffPlayFrom(t);   // reached the end of the playlist
     if (ff.songs.length && (ff.songs.at(-1).end == null || t > ff.songs.at(-1).start)) ffLoadLog();
+    else if (beta() && (!ff.fromAudio || t > ff.audioUntil - 240)) ffLoadLog();   // the audio check is a few minutes behind live
   } else if (ff.state === "spotify" && now >= ff.returnAt && !ff.busy) {
     ff.busy = true;
     try { await ffAfterYourSong(); } finally { ff.busy = false; }
@@ -184,7 +190,8 @@ setInterval(() => { if (ff.state === "spotify" && !ff.busy) ffWatchSpotify(false
 
 async function ffAfterYourSong() {
   await ffLoadLog(true);
-  const s = ff.songs.find((x) => x.title + x.start === ff.song.title + ff.song.start) || ff.song;
+  const s = ff.songs.find((x) => x.title + x.start === ff.song.title + ff.song.start)
+    || ff.songs.find((x) => Math.abs(x.start - ff.song.start) < 30 && x.title.startsWith("audio") === ff.song.title.startsWith("audio")) || ff.song;
   if (s.end == null) {   // you're close to live and P3's song isn't over yet: one more of yours
     log("P3's song is still on, playing another of yours.");
     await ffWatchSpotify(true);
@@ -212,7 +219,7 @@ async function ffStart() {
   ff.handled.clear();
   if (!pool.length) loadPool().catch((e) => log(e.message));
   if (beta() && ff.fromAudio) log(`Beta: today's ${ff.songs.length} songs were found in the show's audio, so you come back as the hosts start talking.`);
-  else if (beta()) log("Beta: today's show hasn't been checked yet (that happens after 10:10), so using P3's song info.");
+  else if (beta()) log("Beta: today's show hasn't been checked yet (it follows the show from 05:55, a few minutes behind), so using P3's song info for now.");
   if (!ff.events) log("No song list for today yet, so P3's songs will play.");
   else if (!ff.fromAudio) log(`Today's song list has ${ff.songs.length} songs.`);
   await ffPlayFrom(start);
