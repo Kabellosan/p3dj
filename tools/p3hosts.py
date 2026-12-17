@@ -45,7 +45,8 @@ SPEECH_BLIP_S = 1.5               # shorter "speech" inside music is a sung line
 GAP_S = 3.0                       # silence/noise this short inside music is still the song
 WAIT_MAX_S = 90 * 60              # GitHub jobs stop after 6 h; the show takes 4 h 15
 RELAY_FROM_S = 14 * 3600          # a run this close to the next show keeps a chain of runs going until it
-RELAY_NAP_S = int(5.5 * 3600)     # each link sleeps at most this long
+RELAY_NAP_S = int(5.5 * 3600)     # each link runs at most this long in all (catching up counts)
+STARTED = time.time()
 RELAY_EXIT = 75                   # exit code: "start a fresh run of me"
 
 
@@ -239,7 +240,7 @@ def main() -> None:
     if wait > WAIT_MAX_S:
         if wait > RELAY_FROM_S:
             print(f"Next show ({day}) starts in {wait / 3600:.1f} h. A later run will pick it up."); return
-        nap = min(wait - WAIT_MAX_S, RELAY_NAP_S)
+        nap = max(0, min(wait - WAIT_MAX_S, RELAY_NAP_S - (time.time() - STARTED)))
         print(f"Next show ({day}) starts in {wait / 3600:.1f} h. Sleeping {nap / 3600:.1f} h, then handing over to a fresh run.", flush=True)
         time.sleep(nap)
         sys.exit(RELAY_EXIT)   # the workflow starts a new run (GitHub ends any job after 6 h)
