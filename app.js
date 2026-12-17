@@ -1,5 +1,5 @@
 // P3 DJ: listen to P3 live, skip a song to Spotify, come back when the hosts do.
-const VERSION = 19;   // bump together with the ?v= in index.html so phones fetch the new file
+const VERSION = 20;   // bump together with the ?v= in index.html so phones fetch the new file
 const CFG = window.P3DJ_CONFIG;
 const REDIRECT = location.origin + location.pathname;
 const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state user-read-playback-state";
@@ -447,12 +447,15 @@ async function resumeSpotify(deviceId, pt) {
 
 // While your Spotify plays, look every 2 s for a back press: the same song jumping to its start,
 // or Spotify going to the song before. Next presses (a new song) are left alone.
+// Works for both tabs: Live (mode) and Forfra (ff.state, forfra.js).
+const liveOnSpotify = () => mode === "spotify" && !paused;
+const ffOnSpotify = () => typeof ff !== "undefined" && ff.state === "spotify" && !ff.busy;
 async function watchSpotify() {
-  if (mode !== "spotify" || paused || spBusy) return;
+  if (!(liveOnSpotify() || ffOnSpotify()) || spBusy) return;
   spBusy = true;
   try {
     const r = await api("/me/player");
-    if (mode !== "spotify" || !r || !r.item) return;
+    if (!(liveOnSpotify() || ffOnSpotify()) || !r || !r.item) return;
     const cur = { ...spotifyPoint(r), at: Date.now(), playing: r.is_playing };
     const prev = spState;
     if (prev && prev.playing && cur.playing) {
@@ -462,14 +465,16 @@ async function watchSpotify() {
       const wentBack = cur.uri !== prev.uri && cur.uri === spBefore && midSong;
       if (restarted || wentBack) {
         spState = null;
-        await backToP3("Back button (pressed in Spotify): P3 live. Your song waits where it was.",
-          { ...prev, ms: Math.max(0, Math.min(expect, prev.len - 2000)) });
+        const pt = { ...prev, ms: Math.max(0, Math.min(expect, prev.len - 2000)) };
+        if (liveOnSpotify()) await backToP3("Back button (pressed in Spotify): P3 live. Your song waits where it was.", pt);
+        else await ffFlip(pt);
         return;
       }
     }
     if (prev && cur.uri !== prev.uri) spBefore = prev.uri;
     spState = cur;
     if (manual) render();
+    if (typeof ff !== "undefined" && ff.manual) { ff.spotifyName = cur.name; ffRender(); }
   } catch (e) { console.warn("spotify watch", e); }
   finally { spBusy = false; }
 }
