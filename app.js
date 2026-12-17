@@ -1,5 +1,5 @@
 // P3 DJ: listen to P3 live, skip a song to Spotify, come back when the hosts do.
-const VERSION = 20;   // bump together with the ?v= in index.html so phones fetch the new file
+const VERSION = 21;   // bump together with the ?v= in index.html so phones fetch the new file
 const CFG = window.P3DJ_CONFIG;
 const REDIRECT = location.origin + location.pathname;
 const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state user-read-playback-state";
@@ -467,14 +467,13 @@ async function watchSpotify() {
         spState = null;
         const pt = { ...prev, ms: Math.max(0, Math.min(expect, prev.len - 2000)) };
         if (liveOnSpotify()) await backToP3("Back button (pressed in Spotify): P3 live. Your song waits where it was.", pt);
-        else await ffFlip(pt);
+        else await ffBack();
         return;
       }
     }
     if (prev && cur.uri !== prev.uri) spBefore = prev.uri;
     spState = cur;
     if (manual) render();
-    if (typeof ff !== "undefined" && ff.manual) { ff.spotifyName = cur.name; ffRender(); }
   } catch (e) { console.warn("spotify watch", e); }
   finally { spBusy = false; }
 }
