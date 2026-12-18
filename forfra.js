@@ -192,6 +192,10 @@ async function ffAfterYourSong() {
   await ffLoadLog(true);
   const s = ff.songs.find((x) => x.title + x.start === ff.song.title + ff.song.start)
     || ff.songs.find((x) => Math.abs(x.start - ff.song.start) < 30 && x.title.startsWith("audio") === ff.song.title.startsWith("audio")) || ff.song;
+  if (ff.fromAudio && s === ff.song && ff.song.title.startsWith("audio")) {
+    // A newer check says that wasn't a song after all (e.g. a jingle): go back to where we left the show.
+    return ffBackToShow(ff.song.start, "That was only a jingle, back to the show.");
+  }
   if (s.end == null) {   // you're close to live and P3's song isn't over yet: one more of yours
     log("P3's song is still on, playing another of yours.");
     await ffWatchSpotify(true);
