@@ -17,6 +17,9 @@ const ff = {
 };
 const ffAudio = $("ffAudio");
 const beta = () => store.get("ffBeta") !== "0";   // on unless switched off
+// Swap every P3 song for yours by itself? Off by default: P3's songs play, and the back button
+// (or the big button) swaps the one that's on for yours. Your song ends, the hosts come back.
+const autoSwap = () => store.get("ffAuto") === "1";
 // Extra seconds to switch early. P3's song info lags, so that needs 15 s; times found in the audio are
 // exact, so the beta only comes back 1 s before the hosts' first word. Separate keys, separate nudges.
 const leadKey = () => (beta() ? "ffBetaLeadS" : "ffLeadS");
@@ -139,7 +142,9 @@ async function ffTick() {
   if (ff.state === "show") {
     const t = showTime();
     const s = songAt(t);
-    if (s && !ff.handled.has(s.title + s.start)) return ffSwap(s);
+    if (s && autoSwap() && !ff.handled.has(s.title + s.start)) return ffSwap(s);
+    const key = s ? s.title + s.start : null;
+    if (key !== ff.onAir) { ff.onAir = key; if (s && !autoSwap()) log(`P3 plays ${s.artist}${s.track ? " - " + s.track : ""}. Press back for your music instead.`); }
     if (ffAudio.ended || (ffAudio.paused && !ff.busy && !ff.loading)) ffPlayFrom(t);   // reached the end of the playlist
     if (ff.songs.length && (ff.songs.at(-1).end == null || t > ff.songs.at(-1).start)) ffLoadLog();
     else if (beta() && (!ff.fromAudio || t > ff.audioUntil - 240)) ffLoadLog();   // the audio check is a few minutes behind live
@@ -150,14 +155,14 @@ async function ffTick() {
   if (Math.round(now * 2) % 2 === 0) ffRender();
 }
 
-async function ffSwap(s) {
+async function ffSwap(s, from = s.start) {
   ff.handled.add(s.title + s.start);
   ffAudio.pause();
   ff.state = "spotify"; ff.song = s; ff.busy = true; ff.spotifyName = null; spState = null;
   ff.returnAt = Date.now() / 1000 + 180;
   ffRender();
   try {
-    const p3len = s.end != null ? s.end - s.start : 0;
+    const p3len = s.end != null ? s.end - Math.max(s.start, from) : 0;   // what's left of P3's song
     const target = $("ffFit").checked && p3len > 60 ? p3len : 0;
     const { name } = await startOnPhone(target);
     log(`P3 plays ${s.artist} - ${s.track}${p3len ? ` (${fmtLen(p3len)})` : ""}. Your Spotify on ${name} instead.`);
@@ -278,7 +283,7 @@ document.addEventListener("visibilitychange", () => {
 function ffRender() {
   if (ff.state === "off") {
     $("ffSource").textContent = "Go' morgen P3 from the start";
-    $("ffNow").textContent = ff.events ? `Today's list: ${ff.songs.length} P3 songs swapped for yours${ff.fromAudio ? " (beta: found in the audio)" : ""}` : "No song list for today yet";
+    $("ffNow").textContent = ff.events ? `Today's list: ${ff.songs.length} P3 songs${autoSwap() ? " swapped for yours" : ", press back to swap one for yours"}${ff.fromAudio ? " (beta: found in the audio)" : ""}` : "No song list for today yet";
     $("ffBig").textContent = `Play from ${$("ffStartAt").value || "06:00"}`;
     $("ffBig").className = "go";
   } else if (ff.state === "spotify" || (ff.state === "paused" && ff.pausedFrom === "spotify")) {
@@ -291,7 +296,9 @@ function ffRender() {
     const t = showTime(), behind = Math.max(0, Date.now() / 1000 - t);
     $("ffSource").textContent = "P3 · the show";
     $("ffNow").textContent = `On air at ${clock(t)} · ${Math.floor(behind / 3600)} h ${Math.floor((behind % 3600) / 60)} min behind live`;
-    $("ffBig").textContent = ff.state === "paused" ? "Paused" : "Skip to my music";
+    const s = songAt(t);
+    if (s && s.end != null) $("ffNow").textContent += `\nP3 plays ${s.artist}${s.track ? " - " + s.track : ""}`;
+    $("ffBig").textContent = ff.state === "paused" ? "Paused" : s && s.end != null ? "My music instead of this song" : "Skip to my music";
     $("ffBig").className = "";
   }
   const playing = ff.state === "show" || ff.state === "spotify";
@@ -312,27 +319,28 @@ function ffMediaHandlers() {
   navigator.mediaSession.setActionHandler("previoustrack", () => ffBack());
   navigator.mediaSession.setActionHandler("nexttrack", () => ff.state === "spotify" ? api("/me/player/next", { method: "POST" }).then(() => setTimeout(() => ffWatchSpotify(true), 500)) : ffSkipNow());
 }
-// Back button: straight to the next time the hosts talk.
+// Back button flips: show -> your Spotify -> back to the hosts.
+// - During the show: your music now, in place of the rest of P3's song (see ffSkipNow).
 // - During your Spotify song: stop it and carry on with the show where P3's song ended.
-// - During the show: jump past P3's next song (it gets skipped, not swapped).
 // A back press while Spotify plays lands in Spotify; app.js spots it and calls this.
 async function ffBack() {
   if (ff.state === "spotify" && !ff.busy) {
-    return ffBackToShow(ff.song ? (ff.song.end ?? showTime()) : showTime(), "Back button: on to the hosts.");
+    return ffBackToShow(ff.song ? (ff.song.end ?? showTime()) : showTime(), "Back button: back to the hosts.");
   }
+  if (ff.state === "show" && !ff.busy) return ffSkipNow("Back button");
+}
+// Your music right away. During a P3 song it takes the rest of that song, and the show carries on
+// where the song ends. Between songs (a song P3 didn't announce, a dull bit) it takes the time up
+// to P3's next song, at most 4 minutes.
+async function ffSkipNow(who) {
   if (ff.state !== "show" || ff.busy) return;
   const t = showTime();
-  const next = ff.songs.find((s) => s.start > t + 1 && s.end != null);
-  if (!next) return log("Back button: no P3 song ahead to skip yet.");
-  ff.handled.add(next.title + next.start);
-  log(`Back button: skipping ahead past ${next.artist} - ${next.track} to ${clock(next.end)}.`);
-  await ffPlayFrom(next.end);
-}
-// Big button during the show: jump to your music right away (a song P3 didn't announce, a dull bit).
-async function ffSkipNow() {
-  if (ff.state !== "show") return;
-  const t = showTime();
-  const next = ff.songs.find((s) => s.start > t);
+  const s = songAt(t);
+  if (s && s.end != null) {
+    if (who) log(`${who}: your music instead of the rest of ${s.artist}${s.track ? " - " + s.track : ""}.`);
+    return ffSwap(s, t);
+  }
+  const next = ff.songs.find((x) => x.start > t);
   ffSwap({ title: "manual", start: t, end: next ? Math.min(next.start, t + 240) : t + 210, artist: "this bit", track: "of the show" });
 }
 
@@ -355,6 +363,12 @@ function ffInit() {
   const nudge = (d) => { store.set(leadKey(), String(Math.max(-10, Math.min(30, lead() + d)))); ff.songs = []; ffLoadLog(true); ffRender(); };
   $("ffEarlier").onclick = () => nudge(beta() ? 1 : 3);
   $("ffLater").onclick = () => nudge(beta() ? -1 : -3);
+  $("ffAuto").checked = autoSwap();
+  $("ffAuto").onchange = () => {
+    store.set("ffAuto", $("ffAuto").checked ? "1" : "0");
+    log($("ffAuto").checked ? "Every P3 song is swapped for yours." : "P3's songs play. Press back for your music, and back again for the hosts.");
+    ffRender();
+  };
   $("ffBeta").checked = beta();
   $("ffBeta").onchange = () => {
     store.set("ffBeta", $("ffBeta").checked ? "1" : "0");

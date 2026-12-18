@@ -88,11 +88,12 @@
     </div>
     <label for="ffStartAt">Start the show at</label>
     <input type="time" id="ffStartAt" value="06:00">
+    <label class="toggle"><input type="checkbox" id="ffAuto"> Swap every P3 song for mine automatically (off: P3's songs play, and back swaps one)</label>
     <label class="toggle"><input type="checkbox" id="ffFit"> Pick songs of mine about as long as P3's</label>
     <label class="toggle"><input type="checkbox" id="ffBeta"> Beta: find the songs in the show's audio, so you're back the moment the hosts talk (weekdays, a few minutes behind live)</label>
     <label>Switching to your music at the wrong moment?</label>
     <div class="row" style="margin-top:0"><button id="ffEarlier">Switch earlier</button><button id="ffLater">Later</button><span class="muted" id="ffLeadVal"></span></div>
-    <div class="muted" style="margin-top:10px">Every song P3 played this morning becomes one of yours, played to the end, then the show carries on where P3's song ended.</div>
+    <div class="muted" style="margin-top:10px">P3's songs play as normal. Don't like one? Press your car's back button (or the big button): your Spotify plays instead, and when your song ends the show carries on where P3's song ended. Press back again to go straight back to the hosts.</div>
   </div>
 
   <div class="card hidden" id="radio">
@@ -132,7 +133,7 @@
 </main>
 <script src="hls.min.js?v=1.5.20"></script>
 <script src="config.js?v=22"></script>
-<script src="app.js?v=25"></script>
-<script src="forfra.js?v=25"></script>
+<script src="app.js?v=26"></script>
+<script src="forfra.js?v=26"></script>
 </body>
 </html>
