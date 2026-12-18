@@ -148,7 +148,9 @@ def songs_from(parts: list[tuple[str, float, float]], until: float) -> list[dict
     out = []
     for a, b in runs:
         open_end = b >= until - GAP_S
-        if open_end or b - a >= MIN_SONG_S:
+        # Music still playing at the checked edge only counts once it has run a full minute, so a
+        # jingle after the ads isn't mistaken for a song before the hosts come in.
+        if b - a >= MIN_SONG_S:
             out.append({"start": iso(a), "end": None if open_end else iso(b)})
     return out
 
