@@ -17,6 +17,7 @@ tap() {
     [ -n "$xy" ] && { adb shell input tap $xy; return 0; }
     sleep 2
   done
+  adb shell uiautomator events > out/events.txt & sleep 6; kill $!; head -c 6000 out/events.txt
   shot "no-$2"; adb shell cat /sdcard/ui.xml | grep -oE '(text|package)="[^"]+"' | sort -u | head -30
   adb shell dumpsys window | grep mCurrentFocus; fail "no '$1' button on the screen"
 }

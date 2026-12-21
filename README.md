@@ -34,6 +34,19 @@ Open it on your Android phone in Chrome: **https://kabellosan.github.io/p3dj/**
 
 For personal listening only.
 
+## Android app
+
+`android/` is the same thing as a real app (package `io.github.kabellosan.p3dj`). It keeps running with the
+screen off, and wakes the Spotify app in the background instead of opening it.
+
+- The Spotify dashboard needs the redirect URI `p3dj://callback`, and under Android packages the package name
+  with the SHA-1 of Play's **app signing key** (Play Console → Protected with Play → Manage Play app signing).
+  Without the package entry Spotify refuses the background connection.
+- `.github/workflows/android.yml` builds it, runs the unit tests, and plays P3 on an emulator with the screen
+  off (`android/screen-off-test.sh`). Spotify isn't on the emulator, so test that half on a phone.
+- Play takes a bundle signed with the upload key: set `P3DJ_KEYSTORE`, `P3DJ_KEYSTORE_PASSWORD` and a higher
+  `VERSION_CODE` than the last upload, then `gradle -p android bundleRelease`. The key is not in this repo.
+
 ## Day-behind version
 
 `day-behind/` holds an earlier version that downloads yesterday's show, finds the songs with

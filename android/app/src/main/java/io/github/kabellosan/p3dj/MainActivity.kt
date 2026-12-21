@@ -198,6 +198,8 @@ class MainActivity : ComponentActivity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private fun tint(b: Button, fill: Int, text: Int) {
+        if (b.tag == fill to text) return       // already looks like that
+        b.tag = fill to text
         b.background = GradientDrawable().apply { setColor(fill); cornerRadius = dp(22).toFloat() }
         b.setTextColor(text)
     }
@@ -287,6 +289,7 @@ class MainActivity : ComponentActivity() {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(28), dp(16), dp(28))
+            isFocusableInTouchMode = true          // so the text boxes don't grab the focus (and the keyboard) at start
         }
         col.addView(TextView(this).apply { text = "P3 DJ"; textSize = 28f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
         col.addView(TextView(this).apply {
