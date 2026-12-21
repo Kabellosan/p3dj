@@ -11,15 +11,17 @@ playing() { session | grep -qE "state=(PLAYING|3)"; }
 wait_playing() { for _ in $(seq "$1"); do playing && return 0; sleep 1; done; return 1; }
 said() { adb logcat -d -s P3DJ | grep -q "$1"; }
 tap() {
-  for _ in 1 2 3 4 5; do
-    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  for _ in 1 2 3 4 5 6 7 8; do
+    adb shell uiautomator dump /sdcard/ui.xml 2>&1 | grep -v "dumped to"
     xy=$(adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep "text=\"$1" | head -1 | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | tr '][,' '   ' | awk '{print int(($1+$3)/2), int(($2+$4)/2)}')
     [ -n "$xy" ] && { adb shell input tap $xy; return 0; }
     sleep 2
   done
-  shot "no-$2"; fail "no '$1' button on the screen"
+  shot "no-$2"; adb shell cat /sdcard/ui.xml | grep -oE '(text|package)="[^"]+"' | sort -u | head -30
+  adb shell dumpsys window | grep mCurrentFocus; fail "no '$1' button on the screen"
 }
 
+for _ in $(seq 40); do adb shell ping -c1 -W1 live-icy.dr.dk >/dev/null 2>&1 && break; sleep 2; done
 adb install -r "$APK" || fail "install"
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS
 # Start Forfra half an hour back, whatever the time is.

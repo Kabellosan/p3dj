@@ -121,28 +121,31 @@ class MainActivity : ComponentActivity() {
         render()
     }
 
+    /** Only touches the text when it changed, so screen readers aren't told every second. */
+    private fun TextView.show(t: String) { if (text.toString() != t) text = t }
+
     private fun render() {
         if (!::skip.isInitialized) return
         val st = Dj.state.value
         val c = controller
         val playing = c?.playWhenReady == true && st.mode != Dj.Mode.OFF
-        source.text = if (st.mode == Dj.Mode.SPOTIFY) "YOUR SPOTIFY" else "P3 LIVE"
+        source.show(if (st.mode == Dj.Mode.SPOTIFY) "YOUR SPOTIFY" else "P3 LIVE")
         source.setTextColor(if (st.mode == Dj.Mode.SPOTIFY) green else red)
-        now.text = if (st.mode == Dj.Mode.OFF) "Tap play to start" else st.nowPlaying
+        now.show(if (st.mode == Dj.Mode.OFF) "Tap play to start" else st.nowPlaying)
         when (st.mode) {
-            Dj.Mode.OFF -> { skip.text = "Play P3"; tint(skip, green, Color.BLACK) }
-            Dj.Mode.P3 -> { skip.text = "Skip song"; tint(skip, green, Color.BLACK) }
-            Dj.Mode.SPOTIFY -> if (st.manual) { skip.text = "Back to P3"; tint(skip, red, Color.WHITE) } else {
+            Dj.Mode.OFF -> { skip.show("Play P3"); tint(skip, green, Color.BLACK) }
+            Dj.Mode.P3 -> { skip.show("Skip song"); tint(skip, green, Color.BLACK) }
+            Dj.Mode.SPOTIFY -> if (st.manual) { skip.show("Back to P3"); tint(skip, red, Color.WHITE) } else {
                 val left = ((st.returnAtMs - android.os.SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(0)
-                skip.text = "Back to P3 (%d:%02d)".format(left / 60, left % 60)
+                skip.show("Back to P3 (%d:%02d)".format(left / 60, left % 60))
                 tint(skip, red, Color.WHITE)
             }
         }
-        playStop.text = if (playing) "Stop" else "Play"
+        playStop.show(if (playing) "Stop" else "Play")
         nextSong.visibility = if (st.mode == Dj.Mode.SPOTIFY) View.VISIBLE else View.GONE
-        connect.text = if (Spotify.loggedIn) "Spotify connected (tap to reconnect)" else "Connect Spotify"
-        wake.text = "Waking Spotify in the background: ${SpotifyRemote.status.value}"
-        logView.text = st.log.joinToString("\n")
+        connect.show(if (Spotify.loggedIn) "Spotify connected (tap to reconnect)" else "Connect Spotify")
+        wake.show("Waking Spotify in the background: ${SpotifyRemote.status.value}")
+        logView.show(st.log.joinToString("\n"))
         renderForfra()
     }
 
@@ -163,25 +166,25 @@ class MainActivity : ComponentActivity() {
         val st = Forfra.state.value
         when (st.mode) {
             Forfra.Mode.OFF -> {
-                ffSource.text = "GO' MORGEN P3 FROM THE START"; ffSource.setTextColor(red)
-                ffNow.text = if (st.songsToday >= 0) "Today's list: ${st.songsToday} P3 songs" + (if (Forfra.autoSwap()) " swapped for yours" else ", press back to swap one for yours") else "No song list for today yet"
-                ffBig.text = "Play from ${Forfra.startAt()}"; tint(ffBig, green, Color.BLACK)
+                ffSource.show("GO' MORGEN P3 FROM THE START"); ffSource.setTextColor(red)
+                ffNow.show(if (st.songsToday >= 0) "Today's list: ${st.songsToday} P3 songs" + (if (Forfra.autoSwap()) " swapped for yours" else ", press back to swap one for yours") else "No song list for today yet")
+                ffBig.show("Play from ${Forfra.startAt()}"); tint(ffBig, green, Color.BLACK)
             }
             Forfra.Mode.SHOW -> {
-                ffSource.text = "P3 · THE SHOW"; ffSource.setTextColor(red)
-                ffNow.text = st.text
-                ffBig.text = "Skip to my music"; tint(ffBig, Color.parseColor("#333333"), Color.WHITE)
+                ffSource.show("P3 · THE SHOW"); ffSource.setTextColor(red)
+                ffNow.show(st.text)
+                ffBig.show("Skip to my music"); tint(ffBig, Color.parseColor("#333333"), Color.WHITE)
             }
             Forfra.Mode.SPOTIFY -> {
-                ffSource.text = "YOUR SPOTIFY"; ffSource.setTextColor(green)
-                ffNow.text = st.text
+                ffSource.show("YOUR SPOTIFY"); ffSource.setTextColor(green)
+                ffNow.show(st.text)
                 val left = (st.returnAt - System.currentTimeMillis() / 1000.0).toLong().coerceAtLeast(0)
-                ffBig.text = "Back to the show (%d:%02d)".format(left / 60, left % 60); tint(ffBig, red, Color.WHITE)
+                ffBig.show("Back to the show (%d:%02d)".format(left / 60, left % 60)); tint(ffBig, red, Color.WHITE)
             }
         }
         ffP3.visibility = if (st.mode == Forfra.Mode.SPOTIFY) View.VISIBLE else View.GONE
         ffStop.visibility = if (st.mode == Forfra.Mode.OFF) View.GONE else View.VISIBLE
-        ffLead.text = "Switching ${Forfra.lead()} s early"
+        ffLead.show("Switching ${Forfra.lead()} s early")
     }
 
     private fun play() {
