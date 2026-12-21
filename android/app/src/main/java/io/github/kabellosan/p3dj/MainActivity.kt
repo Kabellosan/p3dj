@@ -1,6 +1,7 @@
 package io.github.kabellosan.p3dj
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -20,6 +21,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -29,7 +32,14 @@ import kotlinx.coroutines.launch
 
 /** One screen: P3 status, a big Skip button, Spotify connection, music source and a log. */
 class MainActivity : ComponentActivity() {
+    companion object {
+        /** P3 DJ is on the screen right now. */
+        var visible = false
+            private set
+    }
+
     private var controller: MediaController? = null
+    private lateinit var wake: TextView
     private lateinit var source: TextView
     private lateinit var now: TextView
     private lateinit var skip: Button
@@ -64,18 +74,21 @@ class MainActivity : ComponentActivity() {
         ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
 
         lifecycleScope.launch { Dj.state.collect { render() } }
+        lifecycleScope.launch { SpotifyRemote.status.collect { render() } }
         lifecycleScope.launch { Forfra.state.collect { render() } }
         lifecycleScope.launch { while (true) { render(); delay(1000) } }
     }
 
     override fun onStart() {
         super.onStart()
+        visible = true
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
         future.addListener({ controller = runCatching { future.get() }.getOrNull(); render() }, MoreExecutors.directExecutor())
     }
 
     override fun onStop() {
+        visible = false
         controller?.release()
         controller = null
         super.onStop()
@@ -93,10 +106,19 @@ class MainActivity : ComponentActivity() {
         if (code == null) { Dj.log("Spotify login cancelled: ${data.getQueryParameter("error")}"); return }
         lifecycleScope.launch {
             runCatching { Spotify.finishLogin(code) }
-                .onSuccess { Dj.log("Spotify connected.") }
+                .onSuccess { Dj.log("Spotify connected."); checkWake() }
                 .onFailure { Dj.log(it.message ?: "Spotify login failed") }
             render()
         }
+    }
+
+    /** Tries the background line to the Spotify app, asking for Spotify's permission if it wants one. */
+    private suspend fun checkWake() {
+        val ok = SpotifyRemote.connect(this, showAuth = true)
+        Dj.log("Waking Spotify in the background: " + SpotifyRemote.status.value)
+        val on = Dj.state.value.mode != Dj.Mode.OFF || Forfra.active
+        if (on) SpotifyRemote.hold(this) else if (ok) SpotifyRemote.release(this)
+        render()
     }
 
     private fun render() {
@@ -110,7 +132,7 @@ class MainActivity : ComponentActivity() {
         when (st.mode) {
             Dj.Mode.OFF -> { skip.text = "Play P3"; tint(skip, green, Color.BLACK) }
             Dj.Mode.P3 -> { skip.text = "Skip song"; tint(skip, green, Color.BLACK) }
-            Dj.Mode.SPOTIFY -> {
+            Dj.Mode.SPOTIFY -> if (st.manual) { skip.text = "Back to P3"; tint(skip, red, Color.WHITE) } else {
                 val left = ((st.returnAtMs - android.os.SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(0)
                 skip.text = "Back to P3 (%d:%02d)".format(left / 60, left % 60)
                 tint(skip, red, Color.WHITE)
@@ -119,6 +141,7 @@ class MainActivity : ComponentActivity() {
         playStop.text = if (playing) "Stop" else "Play"
         nextSong.visibility = if (st.mode == Dj.Mode.SPOTIFY) View.VISIBLE else View.GONE
         connect.text = if (Spotify.loggedIn) "Spotify connected (tap to reconnect)" else "Connect Spotify"
+        wake.text = "Waking Spotify in the background: ${SpotifyRemote.status.value}"
         logView.text = st.log.joinToString("\n")
         renderForfra()
     }
@@ -141,7 +164,7 @@ class MainActivity : ComponentActivity() {
         when (st.mode) {
             Forfra.Mode.OFF -> {
                 ffSource.text = "GO' MORGEN P3 FROM THE START"; ffSource.setTextColor(red)
-                ffNow.text = if (st.songsToday >= 0) "Today's list: ${st.songsToday} P3 songs swapped for yours" else "No song list for today yet"
+                ffNow.text = if (st.songsToday >= 0) "Today's list: ${st.songsToday} P3 songs" + (if (Forfra.autoSwap()) " swapped for yours" else ", press back to swap one for yours") else "No song list for today yet"
                 ffBig.text = "Play from ${Forfra.startAt()}"; tint(ffBig, green, Color.BLACK)
             }
             Forfra.Mode.SHOW -> {
@@ -164,8 +187,7 @@ class MainActivity : ComponentActivity() {
     private fun play() {
         val c = controller ?: return
         if (Forfra.active) Forfra.stop()
-        if (c.mediaItemCount == 0) c.setMediaItem(PlaybackService.p3Item())
-        c.prepare()
+        if (c.currentMediaItem?.mediaId != "p3") c.setMediaItem(PlaybackService.p3Item())
         c.play()
     }
 
@@ -222,17 +244,40 @@ class MainActivity : ComponentActivity() {
             text = "Pick songs of mine about as long as P3's"; setTextColor(Color.WHITE); isChecked = Forfra.fit()
             setOnCheckedChangeListener { _, on -> Spotify.setPref("ffFit", if (on) "1" else "0") }
         })
+        col.addView(android.widget.CheckBox(this).apply {
+            text = "Swap every P3 song by itself"; setTextColor(Color.WHITE); isChecked = Forfra.autoSwap()
+            setOnCheckedChangeListener { _, on -> Spotify.setPref("ffAuto", if (on) "1" else "0"); render() }
+        })
         ffLead = TextView(this).apply { setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f }
         col.addView(ffLead)
         val nudge = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        nudge.addView(button("Switch earlier") { Forfra.nudge(3); render() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        nudge.addView(button("Later") { Forfra.nudge(-3); render() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        nudge.addView(button("Switch earlier") { Forfra.nudge(1); render() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        nudge.addView(button("Later") { Forfra.nudge(-1); render() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         col.addView(nudge)
         col.addView(TextView(this).apply {
-            text = "This morning's show from the start. Every song P3 played becomes one of yours, played to the end, then the show carries on where P3's song ended. Works with the screen locked."
+            text = "This morning's show from the start. Bad song? Press back in the car (or the big button) and one of yours plays to the end, then the hosts return where P3's song ended. Back again brings the hosts right away. Works with the screen locked."
             setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f
         })
         Forfra.refreshList()
+    }
+
+    private fun useMusic(link: String, name: String?) {
+        Spotify.setPref("source", link)
+        music.setText(link)
+        Dj.resetPool()
+        Dj.log("Music for skips: " + (name ?: link.ifEmpty { "Liked Songs" }))
+    }
+
+    private fun pickPlaylist() {
+        if (!Spotify.loggedIn) { Dj.log("Connect Spotify first."); return }
+        lifecycleScope.launch {
+            val lists = runCatching { Spotify.playlists() }.getOrElse { Dj.log("Couldn't load playlists: ${it.message}"); return@launch }
+            val all = listOf("♥ Liked Songs" to "", "🎧 Spotify DJ" to "dj") + lists
+            if (isFinishing) return@launch
+            AlertDialog.Builder(this@MainActivity).setTitle("Music for skips")
+                .setItems(all.map { it.first }.toTypedArray()) { _, i -> useMusic(all[i].second, all[i].first) }
+                .show()
+        }
     }
 
     private fun buildUi(): View {
@@ -242,7 +287,7 @@ class MainActivity : ComponentActivity() {
         }
         col.addView(TextView(this).apply { text = "P3 DJ"; textSize = 28f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
         col.addView(TextView(this).apply {
-            text = "The P3 hosts, live. Bad song? Skip it and your Spotify takes over until the hosts are back. Works with the screen locked, and the car's next-track button skips too."
+            text = "The P3 hosts, live. Bad song? Skip it and your Spotify takes over until the hosts are back. Works with the screen locked, and so do the car's buttons: next skips the song, back flips to your Spotify and back."
             setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f
         })
         col.addView(gap(14))
@@ -293,6 +338,11 @@ class MainActivity : ComponentActivity() {
 
         connect = button("Connect Spotify") { startActivity(Intent(Intent.ACTION_VIEW, Spotify.loginUri())) }
         col.addView(connect, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        wake = TextView(this).apply { setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f }
+        col.addView(wake)
+        col.addView(button("Check that Spotify wakes up") {
+            if (!Spotify.loggedIn) Dj.log("Connect Spotify first.") else lifecycleScope.launch { checkWake() }
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         col.addView(gap(12))
         col.addView(TextView(this).apply {
             text = "Music for skips: a Spotify playlist link, \"dj\" for Spotify's DJ, or empty for your Liked Songs"
@@ -304,15 +354,24 @@ class MainActivity : ComponentActivity() {
             isSingleLine = true
         }
         col.addView(music, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        col.addView(button("Save music choice") {
-            Spotify.setPref("source", music.text.toString().trim())
-            Dj.resetPool()
-            Dj.log("Music for skips: " + (music.text.toString().trim().ifEmpty { "Liked Songs" }))
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(button("Pick a playlist") { pickPlaylist() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        row.addView(button("Save") { useMusic(music.text.toString().trim(), null) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        col.addView(row)
         col.addView(gap(16))
         logView = TextView(this).apply { textSize = 12f; setTextColor(Color.parseColor("#9A9A9A")) }
         col.addView(logView)
 
-        return ScrollView(this).apply { setBackgroundColor(bg); addView(col) }.also { render() }
+        return ScrollView(this).apply {
+            setBackgroundColor(bg)
+            clipToPadding = false
+            addView(col)
+            // Android 15+ draws apps under the status and navigation bars, so make room for them.
+            ViewCompat.setOnApplyWindowInsetsListener(this) { v, insets ->
+                val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+                v.setPadding(b.left, b.top, b.right, b.bottom)
+                WindowInsetsCompat.CONSUMED
+            }
+        }.also { render() }
     }
 }

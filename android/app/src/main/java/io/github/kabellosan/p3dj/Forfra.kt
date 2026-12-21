@@ -7,7 +7,9 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,6 +23,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -28,29 +31,29 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * P3 DJ Forfra: this morning's show from the start, with every P3 song swapped for your Spotify.
+ * P3 DJ Forfra: this morning's show from the start, with your Spotify instead of the P3 songs you
+ * don't like.
  *
- * DR's own P3 stream (HLS) keeps many hours of past audio in 6.83 s segments. A GitHub job
- * logs when P3 announces each song (songlog branch). We play the show from a chosen time,
- * and at each logged song we mute the show and play one of your songs to the end, then
- * jump to where P3's song ended. The show keeps streaming muted underneath, which keeps the
+ * DR's own P3 stream (HLS) keeps many hours of past audio in 6.83 s segments. A GitHub job finds
+ * the songs in the show's audio (songlog branch). We play the show from a chosen time. P3's songs
+ * play too, until you press back (or the big button): then the show goes quiet, one of your songs
+ * plays to the end, and the hosts return where P3's song ended. Back during your song brings the
+ * hosts right away. With auto swap on, every P3 song is swapped by itself. The show keeps streaming muted underneath, which keeps the
  * app running with the screen locked.
  */
 object Forfra {
     private const val BASE = "https://drliveradio2.akamaized.net/hls/live/2118698/p3/"
     private const val SEG = 1024.0 * 320 / 48000
     private const val LOG = "https://raw.githubusercontent.com/Kabellosan/p3dj/songlog/songlog/"
-    private const val ICY_DELAY_S = 6.0
+    private const val MANUAL = "manual"
     private val CPH: ZoneId = ZoneId.of("Europe/Copenhagen")
 
     enum class Mode { OFF, SHOW, SPOTIFY }
-    data class Song(val title: String, val start: Double, val end: Double?) {
-        val label: String get() = title.removePrefix("/").trim().replace(" - ", " · ")
-    }
-    data class State(val mode: Mode = Mode.OFF, val text: String = "", val song: Song? = null,
+    data class State(val mode: Mode = Mode.OFF, val text: String = "", val song: FfSong? = null,
                      val returnAt: Double = 0.0, val songsToday: Int = -1)
 
     private val _state = MutableStateFlow(State())
@@ -65,22 +68,30 @@ object Forfra {
     private var anchorSeq = 0L
     private var baseT = 0.0
     private var playlistEnd = 0.0
-    private var songs: List<Song> = emptyList()
+    private var songs: List<FfSong> = emptyList()
     private var logLoadedAt = 0L
+    private var fromAudio = false
+    private var audioUntil = 0.0
+    private var onAir: String? = null
     private val handled = mutableSetOf<String>()
     private var loop: Job? = null
     private var busy = false
+    private var swapJob: Job? = null
     private var spotifyName: String? = null
     private val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
 
     fun attach(context: Context, exo: ExoPlayer) { app = context.applicationContext; player = exo }
+    fun detach() { player = null }
 
     private fun now() = System.currentTimeMillis() / 1000.0
     private fun liveEdge() = now() - 20
-    fun lead(): Int = Spotify.pref("ffLead")?.toIntOrNull() ?: 4
+    // P3's song info lags, so switch 15 s early on that. Times found in the audio are exact: 1 s.
+    private fun audioLead() = Spotify.pref("ffAudioLead")?.toIntOrNull() ?: 1
+    private fun icyLead() = Spotify.pref("ffIcyLead")?.toIntOrNull() ?: 15
+    fun lead(): Int = if (fromAudio) audioLead() else icyLead()
+    fun autoSwap(): Boolean = Spotify.pref("ffAuto") == "1"
     fun startAt(): String = Spotify.pref("ffStartAt") ?: "06:00"
     fun fit(): Boolean = Spotify.pref("ffFit") != "0"
-    private fun key(s: Song) = s.title + s.start
 
     // ---------- DR's stream ----------
     private suspend fun get(url: String): Pair<Int, String> = withContext(Dispatchers.IO) {
@@ -95,21 +106,23 @@ object Forfra {
     }
     private fun segAt(t: Double) = anchorSeq + Math.floor((t - anchorT) / SEG).toLong()
     private fun segTime(s: Long) = anchorT + (s - anchorSeq) * SEG
-    private fun segUrl(s: Long) = "$BASE%05d/seg_96000-%08d.ts".format(s / 2000 + 1, s)
+    private fun segUrl(s: Long) = "$BASE%05d/seg_96000-%08d.ts".format(Locale.US, s / 2000 + 1, s)
     private fun showTime(): Double = baseT + (player?.currentPosition ?: 0) / 1000.0
 
     /** Plays the show from time t: a playlist file from t up to almost live, like a recording. */
-    private suspend fun playFrom(target: Double) {
+    private suspend fun playFrom(target: Double, play: Boolean = true) {
         val t = minOf(target, liveEdge() - 10)
         if (anchorSeq == 0L) loadAnchor()
+        if (!active) return          // stopped while loading
         val p = player ?: return
         // Still inside the current playlist: just jump.
-        if (p.mediaItemCount > 0 && t >= baseT && t < playlistEnd - 15) {
+        if (p.currentMediaItem?.mediaId == "forfra" && t >= baseT && t < playlistEnd - 15) {
             p.seekTo(((t - baseT) * 1000).toLong())
+            p.prepare()          // does nothing unless the stream had stopped
         } else {
             val first = segAt(t); val last = segAt(liveEdge())
             val sb = StringBuilder("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:7\n#EXT-X-MEDIA-SEQUENCE:$first\n#EXT-X-PLAYLIST-TYPE:VOD\n")
-            for (s in first..last) sb.append("#EXTINF:%.5f,\n".format(java.util.Locale.US, SEG)).append(segUrl(s)).append('\n')
+            for (s in first..last) sb.append("#EXTINF:%.5f,\n".format(Locale.US, SEG)).append(segUrl(s)).append('\n')
             sb.append("#EXT-X-ENDLIST\n")
             val f = File(app.cacheDir, "forfra-$first.m3u8")
             app.cacheDir.listFiles { x -> x.name.startsWith("forfra-") }?.forEach { it.delete() }
@@ -122,7 +135,7 @@ object Forfra {
         }
         p.volume = 1f
         p.setAudioAttributes(attrs, true)
-        p.playWhenReady = true
+        p.playWhenReady = play
         set(Mode.SHOW)
     }
 
@@ -132,160 +145,222 @@ object Forfra {
         logLoadedAt = System.currentTimeMillis()
         val date = LocalDate.now(CPH)
         try {
-            val (code, body) = get("$LOG$date.json?t=${System.currentTimeMillis()}")
-            if (code == 404) { songs = emptyList(); _state.value = _state.value.copy(songsToday = -1); return }
-            if (code != 200) throw Exception("HTTP $code")
-            val arr = JSONArray(body)
-            val shift = ICY_DELAY_S + lead()
-            val out = mutableListOf<Song>()
-            var cur: Song? = null
-            for (i in 0 until arr.length()) {
-                val e = arr.getJSONObject(i)
-                val title = e.optString("title").trim()
-                if (title.isEmpty()) continue
-                val t = Instant.parse(e.getString("t")).toEpochMilli() / 1000.0 - shift
-                if (title.startsWith("/")) {
-                    if (cur?.title == title) continue
-                    cur?.let { out += it.copy(end = t) }
-                    cur = Song(title, t, null)
-                } else if (cur != null) { out += cur.copy(end = t); cur = null }
-            }
-            cur?.let { out += it }
-            songs = out
-            _state.value = _state.value.copy(songsToday = out.size)
+            val icy = getLog("$date")?.let { SongList.fromIcy(JSONArray(it), icyLead()) }
+            val found = getLog("$date-audio")?.let { JSONObject(it) }?.takeIf { (it.optJSONArray("songs")?.length() ?: 0) > 0 }
+            val list = if (found != null) SongList.fromAudio(found, icy.orEmpty(), icyLead(), audioLead())
+                else FfList(icy.orEmpty(), false, 0.0)
+            songs = list.songs; fromAudio = list.fromAudio; audioUntil = list.audioUntil
+            _state.value = _state.value.copy(songsToday = if (icy == null && found == null) -1 else songs.size)
+        } catch (e: CancellationException) { throw e
         } catch (e: Exception) { Dj.log("Couldn't load today's song list: ${e.message}") }
     }
-    private fun songAt(t: Double) = songs.firstOrNull { it.start <= t + 0.5 && (it.end == null || t < it.end - 2) }
+    private suspend fun getLog(name: String): String? {
+        val (code, body) = get("$LOG$name.json?t=${System.currentTimeMillis()}")
+        if (code == 404) return null
+        if (code != 200) throw Exception("HTTP $code")
+        return body
+    }
+    private fun onAirText(s: FfSong) = if (s.title == SongList.UNNAMED) "P3 is playing a song" else "P3 plays ${s.label}"
+    private fun songAt(t: Double) = SongList.at(songs, t)
+    /** The song list is still growing: P3's last song is on, or the audio check is catching up with us. */
+    private fun listMayGrow(t: Double) = if (fromAudio) t > audioUntil - 240 else songs.lastOrNull().let { it == null || it.end == null || t > it.start }
 
     // ---------- Controls ----------
     fun start() = scope.launch {
         try {
-            if (!Spotify.loggedIn) { Dj.log("Connect Spotify first."); return@launch }
             Dj.stopLive()
+            anchorSeq = 0            // read DR's clock afresh each time
             loadLog(true)
             val (h, m) = startAt().split(":").map { it.trim().toInt() }
             val start = ZonedDateTime.of(LocalDate.now(CPH), LocalTime.of(h, m), CPH).toEpochSecond().toDouble()
             if (start > liveEdge()) { Dj.log("That time hasn't happened yet today."); return@launch }
-            handled.clear()
-            Dj.log(if (_state.value.songsToday < 0) "No song list for today yet (it's made on weekday mornings from 05:55), so P3's songs will play."
-                   else "Today's song list has ${songs.size} songs.")
+            handled.clear(); onAir = null
+            Dj.log(when {
+                _state.value.songsToday < 0 -> "No song list for today yet (it's made on weekday mornings from 05:55). P3's songs play, back still brings your music."
+                fromAudio -> "Today's ${songs.size} songs were found in the show's audio, so you come back as the hosts start talking."
+                else -> "Today's song list has ${songs.size} songs."
+            })
             _state.value = _state.value.copy(mode = Mode.SHOW)
+            SpotifyRemote.hold(app)
             playFrom(start)
             loop?.cancel()
-            loop = scope.launch { while (isActive) { tick(); delay(500) } }
+            loop = scope.launch {
+                while (isActive) {
+                    try { tick() } catch (e: CancellationException) { throw e } catch (e: Exception) { Dj.log("Forfra: ${e.message}") }
+                    delay(500)
+                }
+            }
         } catch (e: Exception) { Dj.log(e.message ?: "Couldn't start Forfra"); stop() }
     }
 
     fun stop() {
+        if (!active) return
         loop?.cancel(); loop = null
-        if (_state.value.mode == Mode.SPOTIFY) scope.launch { runCatching { Spotify.api("PUT", "/me/player/pause") } }
-        player?.let { it.volume = 1f; it.setAudioAttributes(attrs, true); if (it.currentMediaItem?.mediaId == "forfra") it.stop() }
+        swapJob?.cancel()
+        endSpotify(pause = true)
         _state.value = _state.value.copy(mode = Mode.OFF, song = null, text = "")
+        SpotifyRemote.release(app)
+        player?.let {
+            it.volume = 1f; it.setAudioAttributes(attrs, true)
+            if (it.currentMediaItem?.mediaId == "forfra") { it.playWhenReady = false; it.stop() }
+            else Dj.onPlaying(it.isPlaying)          // live P3 was started instead (Android Auto)
+        }
+    }
+
+    private fun endSpotify(pause: Boolean) {
+        SpotifyWatch.stop()
+        Dj.keepCpuOn(false)
+        if (pause && _state.value.mode == Mode.SPOTIFY) Dj.pauseSpotify()
+        busy = false
     }
 
     /** Car / headphones "next": during your song = next Spotify song, during the show = your music now. */
     fun next() {
         when (_state.value.mode) {
-            Mode.SPOTIFY -> scope.launch { runCatching { Spotify.api("POST", "/me/player/next") }; delay(600); watchSpotify(true) }
+            Mode.SPOTIFY -> scope.launch { runCatching { Spotify.api("POST", "/me/player/next") } }
             Mode.SHOW -> skipNow()
             else -> {}
         }
     }
+
+    /** The back button flips: show, your Spotify, back to the hosts. */
+    fun flip() { if (_state.value.mode == Mode.SPOTIFY) backToShow("Back button: back to the hosts.") else skipNow() }
+
+    /**
+     * Your music right away. During a P3 song it takes the rest of that song. Between songs it takes
+     * the time up to P3's next song, at most 4 minutes.
+     */
     fun skipNow() {
         if (_state.value.mode != Mode.SHOW || busy) return
+        if (!Spotify.loggedIn) { Dj.log("Connect Spotify first."); return }
         val t = showTime()
-        val nxt = songs.firstOrNull { it.start > t }
-        scope.launch { swap(Song("/ this bit - of the show", t, minOf(nxt?.start ?: (t + 210), t + 240))) }
+        val s = songAt(t)
+        if (s?.end != null) { swap(s, t); return }
+        val next = songs.firstOrNull { it.start > t }
+        swap(FfSong(MANUAL, t, if (next != null) minOf(next.start, t + 240) else t + 210), t)
     }
-    fun backToShow() { val s = _state.value.song ?: return; scope.launch { back(s.end ?: showTime(), "You went back to the show.") } }
+    fun backToShow(why: String = "You went back to the show.") {
+        val s = _state.value.song ?: return
+        val to = endOf(s)
+        scope.launch { back(to, why) }
+    }
+    private fun endOf(s: FfSong) = (if (s.title == MANUAL) s.end else SongList.again(songs, s)?.end ?: s.end) ?: showTime()
     fun hearP3Song() { val s = _state.value.song ?: return; scope.launch { back(s.start, "Playing P3's song after all.") } }
+
+    /** Pause pressed on P3 DJ itself while your music plays: all quiet, and play brings the hosts. */
+    fun pausedByYou() {
+        val s = _state.value.song ?: return
+        if (_state.value.mode != Mode.SPOTIFY) return
+        val to = endOf(s)
+        scope.launch { back(to, "Paused.", play = false) }
+    }
     fun seek(d: Int) {
         if (_state.value.mode != Mode.SHOW) return
         val t = showTime() + d
-        if (d < 0) songs.filter { it.start >= t - 1 }.forEach { handled.remove(key(it)) }
+        if (d < 0) songs.filter { it.start >= t - 1 }.forEach { handled.remove(it.key) }
         scope.launch { playFrom(t) }
     }
-    fun nudge(d: Int) { Spotify.setPref("ffLead", (lead() + d).coerceIn(-10, 30).toString()); scope.launch { loadLog(true) } }
+    fun nudge(d: Int) { Spotify.setPref(if (fromAudio) "ffAudioLead" else "ffIcyLead", (lead() + d).coerceIn(-10, 30).toString()); scope.launch { loadLog(true) } }
 
     // ---------- Swapping ----------
     private suspend fun tick() {
         val p = player ?: return
         val st = _state.value
-        if (st.mode == Mode.SHOW && !busy) {
+        if (busy) return
+        if (st.mode == Mode.SHOW) {
             if (p.currentMediaItem?.mediaId != "forfra") { stop(); return }   // something else took over the player
+            if (!p.playWhenReady) return
             val t = showTime()
-            songAt(t)?.let { if (key(it) !in handled) { swap(it); return } }
-            if (p.playbackState == androidx.media3.common.Player.STATE_ENDED) playFrom(t)
-            if (songs.isNotEmpty() && (songs.last().end == null || t > songs.last().start)) loadLog(false)
+            val s = songAt(t)
+            if (s != null && autoSwap() && s.key !in handled) { swap(s, t); return }
+            if (s?.key != onAir) { onAir = s?.key; if (s != null) Dj.log("${onAirText(s)}. Press back for your music instead.") }
+            if (p.playbackState == Player.STATE_ENDED) playFrom(t)
+            if (listMayGrow(t)) loadLog(false)
             set(Mode.SHOW)
-        } else if (st.mode == Mode.SPOTIFY && !busy) {
-            if (now() >= st.returnAt) { busy = true; try { afterYourSong() } finally { busy = false } }
-            else if ((System.currentTimeMillis() / 500) % 20 == 0L) watchSpotify(false)
-            set(Mode.SPOTIFY)
+        } else if (st.mode == Mode.SPOTIFY) {
+            // The quiet show underneath reached live: rewind it, because it keeps the app running.
+            if (p.playbackState == Player.STATE_ENDED) st.song?.let { p.seekTo(((it.start - baseT) * 1000).toLong().coerceAtLeast(0)) }
+            if (now() >= st.returnAt && !SpotifyWatch.paused) afterYourSong()
+            else set(Mode.SPOTIFY)
         }
     }
 
-    private suspend fun swap(s: Song) {
-        handled += key(s)
+    private fun swap(s: FfSong, from: Double) {
+        handled += s.key
         val p = player ?: return
         busy = true
         spotifyName = null
+        Dj.keepCpuOn(true)
         // Keep the show streaming silently (keeps the app alive) without fighting Spotify for audio.
         p.setAudioAttributes(attrs, false)
-        p.volume = 0f
+        p.volume = 0.25f
         _state.value = _state.value.copy(mode = Mode.SPOTIFY, song = s, returnAt = now() + 180)
-        try {
-            val p3len = s.end?.let { it - s.start } ?: 0.0
-            val (name, _) = Dj.startOnPhone(if (fit() && p3len > 60) p3len else 0.0)
-            Dj.log("P3 plays ${s.label}. Your Spotify on $name instead.")
-            watchSpotify(true)
-        } catch (e: Exception) {
-            Dj.log(e.message ?: "Couldn't start Spotify")
-            p.volume = 1f; p.setAudioAttributes(attrs, true)
-            _state.value = _state.value.copy(mode = Mode.SHOW, song = null)
-        } finally { busy = false }
-        set(_state.value.mode)
-    }
-
-    /** Asks Spotify how long your song has left, so we come back when it ends (even after you skip one). */
-    private suspend fun watchSpotify(first: Boolean) {
-        repeat(if (first) 6 else 1) {
-            if (first) delay(1200)
-            val r = runCatching { Spotify.api("GET", "/me/player") }.getOrNull()
-            val item = r?.optJSONObject("item")
-            if (item != null && r.optBoolean("is_playing")) {
-                val left = (item.optLong("duration_ms") - r.optLong("progress_ms")) / 1000.0
-                spotifyName = (item.optJSONArray("artists")?.optJSONObject(0)?.optString("name") ?: "") + " · " + item.optString("name")
-                _state.value = _state.value.copy(returnAt = now() + left - 0.8)
-                return
+        swapJob?.cancel()
+        swapJob = scope.launch {
+            try {
+                val left = s.end?.let { it - maxOf(s.start, from) } ?: 0.0       // what's left of P3's song
+                val (name, len) = Dj.startOnPhone(if (fit() && left > 60) left else 0.0)
+                p.volume = 0f
+                if (len != null) _state.value = _state.value.copy(returnAt = now() + len - 1)
+                Dj.log(if (s.title == MANUAL) "Your Spotify on $name." else "Your Spotify on $name instead of ${s.label}.")
+                SpotifyWatch.start(
+                    onLook = { look ->
+                        spotifyName = look.point.name
+                        // Come back when your song ends, also after you skip to another one.
+                        if (look.playing) _state.value = _state.value.copy(returnAt = now() + look.leftMs / 1000.0 - 0.8)
+                    },
+                    onBack = { backToShow("Back button: back to the hosts.") },
+                    onGivenUp = { Dj.log("Paused for 15 minutes, stopping."); stop() },
+                )
+                busy = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Dj.log(e.message ?: "Couldn't start Spotify")
+                endSpotify(pause = false)
+                p.volume = 1f; p.setAudioAttributes(attrs, true)
+                _state.value = _state.value.copy(mode = Mode.SHOW, song = null)
             }
+            set(_state.value.mode)
         }
     }
 
     private suspend fun afterYourSong() {
-        loadLog(true)
         val cur = _state.value.song ?: return
-        val s = songs.firstOrNull { key(it) == key(cur) } ?: cur
-        if (s.end == null) { Dj.log("P3's song is still on, playing another of yours."); watchSpotify(true); return }
-        back(s.end, "Your song is over, back to the show.")
+        if (cur.title != MANUAL) {
+            loadLog(true)
+            if (_state.value.song?.key != cur.key) return       // you pressed back meanwhile
+        }
+        val s = if (cur.title == MANUAL) cur else SongList.again(songs, cur)
+        if (s == null && fromAudio) { back(cur.start, "That was only a jingle, back to the show."); return }
+        val end = (s ?: cur).end
+        if (end == null) {
+            Dj.log("P3's song is still on, playing another of yours.")
+            _state.value = _state.value.copy(returnAt = now() + 30)     // the next look at Spotify sets the real time
+            return
+        }
+        back(end, "Your song is over, back to the show.")
     }
 
-    private suspend fun back(t: Double, why: String) {
+    private suspend fun back(t: Double, why: String, play: Boolean = true) {
+        if (_state.value.mode != Mode.SPOTIFY) return
         Dj.log(why)
-        runCatching { Spotify.api("PUT", "/me/player/pause") }.onFailure { Dj.log("Couldn't pause Spotify: ${it.message}") }
-        _state.value = _state.value.copy(song = null)
-        playFrom(t)
+        swapJob?.cancel()
+        endSpotify(pause = true)
+        _state.value = _state.value.copy(mode = Mode.SHOW, song = null)
+        playFrom(t, play)
     }
 
     private fun set(mode: Mode) {
         val st = _state.value
         val text = when (mode) {
             Mode.OFF -> ""
-            Mode.SPOTIFY -> (spotifyName ?: "Your music") + (st.song?.let { "\ninstead of ${it.label}" } ?: "")
+            Mode.SPOTIFY -> (spotifyName ?: "Your music") + (st.song?.takeIf { it.title != MANUAL }?.let { "\ninstead of ${it.label}" } ?: "")
             Mode.SHOW -> {
                 val t = showTime(); val behind = (now() - t).toLong().coerceAtLeast(0)
                 "On air at " + Instant.ofEpochMilli((t * 1000).toLong()).atZone(CPH).format(DateTimeFormatter.ofPattern("HH:mm")) +
-                    " · ${behind / 3600} h ${(behind % 3600) / 60} min behind live"
+                    " · ${behind / 3600} h ${(behind % 3600) / 60} min behind live" +
+                    (songAt(t)?.let { "\n" + onAirText(it) } ?: "")
             }
         }
         _state.value = st.copy(mode = mode, text = text)

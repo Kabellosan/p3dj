@@ -5,14 +5,14 @@ plugins {
 
 android {
     namespace = "io.github.kabellosan.p3dj"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "io.github.kabellosan.p3dj"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
-        versionName = "0.1." + (System.getenv("VERSION_CODE") ?: "1")
+        versionName = "1.0." + (System.getenv("VERSION_CODE") ?: "1")
     }
 
     signingConfigs {
@@ -42,10 +42,12 @@ android {
 }
 
 dependencies {
-    val media3 = "1.5.1"
+    val media3 = "1.10.0"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-session:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
+    implementation(files("libs/spotify-app-remote-release-0.8.0.aar"))   // github.com/spotify/android-sdk, Apache 2.0
+    implementation("com.google.code.gson:gson:2.11.0")                    // used by it
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
@@ -53,4 +55,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.9.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
