@@ -51,6 +51,7 @@ adb shell input text "fun%ssatire"; sleep 1; shot 4-ask; tap "FIND"
 wait_said "You said: fun satire" 30 || fail "asking did nothing"
 wait_said "Dårlig stemning: " 40 || fail "satire didn't start"
 for _ in $(seq 30); do playing && break; said "only be played in Denmark" && break; sleep 1; done
+sleep 8        # a refusal can take a few tries to show up
 if playing; then echo "DR's sound plays from here"; elif said "only be played in Denmark"; then echo "DR's sound is refused outside Denmark, and the app says so"; else fail "neither played nor explained"; fi
 sleep 1; shot 5-answer
 
