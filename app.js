@@ -1,5 +1,5 @@
 // P3 DJ: listen to P3 live, skip a song to Spotify, come back when the hosts do.
-const VERSION = 26;   // bump together with the ?v= in index.html so phones fetch the new file
+const VERSION = 27;   // bump together with the ?v= in index.html so phones fetch the new file
 const CFG = window.P3DJ_CONFIG;
 const REDIRECT = location.origin + location.pathname;
 const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state user-read-playback-state";
@@ -14,6 +14,8 @@ function log(msg) {
   console.log(line);
   const el = $("log"); el.textContent = (line + "\n" + el.textContent).slice(0, 3000);
 }
+// The channel the Live tab plays. Forfra is always P3.
+const ch = () => CFG.channels.find((c) => c.id === store.get("channel")) || CFG.channels[0];
 const status = (m) => ($("status").textContent = m);
 
 // ---------- Spotify login (PKCE: no server, no secret) ----------
@@ -179,11 +181,14 @@ async function songLength(artist, track) {
 
 async function pollNowPlaying() {
   let d;
+  const asked = ch().id;
   try {
-    const r = await fetch(CFG.nowPlayingUrl, { cache: "no-store" });
+    const r = await fetch(`${CFG.nowPlayingUrl}?channel=${asked}`, { cache: "no-store" });
     d = await r.json();
     if (d.error) throw new Error(d.error);
-  } catch (e) { status("Can't see what P3 is playing right now."); console.warn(e); return; }
+    if ((d.channel || "p3") !== asked) throw new Error("answer is for another channel");   // an older function only knows P3
+    if (asked !== ch().id) return;   // you changed channel while we asked
+  } catch (e) { status(`Can't see what ${ch().name} is playing right now.`); console.warn(e); return; }
   status("");
   const isNew = d.song && d.title !== lastTitle && (!song || song.title !== d.title);
   if (d.song) lastTitle = d.title;
@@ -191,11 +196,12 @@ async function pollNowPlaying() {
     const now = Date.now() / 1000;
     const startKnown = !firstPoll;   // seen the change happen, not opened mid-song
     const len = await songLength(d.artist, d.track);
+    if (asked !== ch().id) return;
     const start = startKnown ? now - 3 : now - 45;
     const prev = song;
     song = { title: d.title, artist: d.artist, track: d.track, start, startKnown,
              end: start + (len || UNKNOWN_SONG_S) - OUTRO_S, len };
-    log(`P3 song: ${d.artist} - ${d.track || ""} (${len ? Math.round(len) + " s" : "length unknown"})`);
+    log(`${ch().name} song: ${d.artist} - ${d.track || ""} (${len ? Math.round(len) + " s" : "length unknown"})`);
     onNewSong(prev);
   }
   // The show description coming back usually means the hosts are back (P3 often cuts songs short).
@@ -204,7 +210,7 @@ async function pollNowPlaying() {
   if (!d.song && d.title && d.title.trim() && mode === "spotify" && skipping) {
     const played = Date.now() / 1000 - skipping.start;
     const enough = skipping.len ? played >= 0.6 * skipping.len : played >= 90;
-    if (enough && sinceSkip() >= MIN_HOLD_S) backToP3("P3's now-playing says the show is back, back to P3.");
+    if (enough && sinceSkip() >= MIN_HOLD_S) backToP3(`${ch().name}'s now-playing says the show is back, back to ${ch().name}.`);
   }
   firstPoll = false;
   render();
@@ -232,28 +238,28 @@ function render() {
   const btn = $("skip");
   btn.classList.toggle("back", mode === "spotify");
   $("source").classList.toggle("spotify", mode === "spotify");
-  if (mode === "off") { btn.disabled = false; btn.textContent = "Play P3"; $("source").textContent = "P3 live"; }
+  if (mode === "off") { btn.disabled = false; btn.textContent = `Play ${ch().name}`; $("source").textContent = `${ch().name} live`; }
   else if (mode === "p3") {
-    $("source").textContent = "P3 live";
-    $("now").textContent = songPlaying() ? `${song.artist} · ${song.track || ""}` : "P3 live";
+    $("source").textContent = `${ch().name} live`;
+    $("now").textContent = songPlaying() ? `${song.artist} · ${song.track || ""}` : `${ch().name} live`;
     btn.disabled = false;
     btn.textContent = "Skip song";
   } else if (manual) {
     $("source").textContent = "Your Spotify";
-    $("now").textContent = (spState && spState.name ? spState.name : "Your music") + " · back button: P3";
+    $("now").textContent = (spState && spState.name ? spState.name : "Your music") + ` · back button: ${ch().name}`;
     btn.disabled = false;
-    btn.textContent = "Back to P3";
+    btn.textContent = `Back to ${ch().name}`;
   } else {
     const left = Math.max(0, Math.round(returnAt - Date.now() / 1000));
     $("source").textContent = "Your Spotify";
     $("now").textContent = skipping ? `Skipping: ${skipping.artist} · ${skipping.track || ""}` : "Skipping";
     btn.disabled = false;
-    btn.textContent = `Back to P3 (${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")})`;
+    btn.textContent = `Back to ${ch().name} (${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")})`;
   }
   if ("mediaSession" in navigator) {
     const s = mode === "p3" && songPlaying();
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: s ? `${song.artist} - ${song.track}` : "P3 live",
+      title: s ? `${song.artist} - ${song.track}` : `${ch().name} live`,
       artist: s ? "Next: skip this song · Back: your Spotify" : "P3 DJ · Back: your Spotify",
       artwork: [{ src: "icon.svg", sizes: "512x512", type: "image/svg+xml" }],
     });
@@ -261,18 +267,30 @@ function render() {
 }
 setInterval(() => {
   if (mode === "spotify" && Date.now() / 1000 >= returnAt) {
-    if (paused) { mode = "p3"; skipping = null; log("P3's song ended while paused. Play resumes P3."); }
-    else backToP3("P3's song should be over, back to P3.");
+    if (paused) { mode = "p3"; skipping = null; log(`${ch().name}'s song ended while paused. Play resumes ${ch().name}.`); }
+    else backToP3(`${ch().name}'s song should be over, back to ${ch().name}.`);
   }
   if (mode !== "off") render();
 }, 1000);
 
 async function playP3() {
   if (typeof ff !== "undefined" && ff.state !== "off") await ffStop();
-  p3.src = CFG.streamUrl + "?t=" + Date.now();   // fresh connection = live edge, no backlog
+  p3.src = `${CFG.streamBase}${ch().code}.mp3?t=` + Date.now();   // fresh connection = live edge, no backlog
   p3.volume = volume();
   try { await p3.play(); mode = "p3"; paused = false; setPoll(5000); keepAwake(); }
-  catch (e) { mode = "off"; status("Tap Play P3 to start."); log("Couldn't start P3 automatically: " + e.message); }
+  catch (e) { mode = "off"; status(`Tap Play ${ch().name} to start.`); log(`Couldn't start ${ch().name} automatically: ` + e.message); }
+  render();
+}
+
+// Another channel: forget the old one's song. If the radio is on, carry on with the new channel.
+async function changeChannel(id) {
+  store.set("channel", id);
+  song = null; lastTitle = null; firstPoll = true;
+  status("");
+  log("Channel: " + ch().name);
+  if (mode === "spotify") await backToP3(`Changed to ${ch().name}.`);
+  else if (mode === "p3") await playP3();
+  else if (mode === "off") { $("now").textContent = "Tap play to start"; pollNowPlaying(); }
   render();
 }
 
@@ -286,7 +304,7 @@ async function skip() {
   skipping = songPlaying() ? song : null;
   returnAt = Math.max(skipping ? skipping.end : now + UNKNOWN_SONG_S, now + MIN_HOLD_S);
   if (skipping && !skipping.startKnown) log("Opened mid-song, so the return time is a guess.");
-  if (!skipping) log("Can't tell which song is on, so skipping for 3:30. Tap Back to P3 any time.");
+  if (!skipping) log(`Can't tell which song is on, so skipping for 3:30. Tap Back to ${ch().name} any time.`);
   mode = "spotify"; render();
   try {
     p3.pause();
@@ -319,7 +337,7 @@ async function startMusic(deviceId, target = 0) {
     const pick = songForLength(target);
     if (pick) {
       await api(url, { method: "PUT", body: JSON.stringify({ uris: [pick.uri, ...nextSongs(5).filter((u) => u !== pick.uri)] }) });
-      log(`Picked "${pick.name}" (${fmtLen(pick.s)}) from ${poolFrom} to fit P3's song.`);
+      log(`Picked "${pick.name}" (${fmtLen(pick.s)}) from ${poolFrom} to fit ${ch().name}'s song.`);
       return pick.s;
     }
     log("No song of yours is short enough to fit, playing as usual.");
@@ -376,16 +394,16 @@ function onNewSong(prev) {
   if (sinceSkip() < ADOPT_WINDOW_S) {
     skipping = song;
     returnAt = Math.max(song.end, skipStartedAt + MIN_HOLD_S);
-    log(`P3's song info caught up: you're skipping ${song.artist} - ${song.track || ""}.`);
+    log(`${ch().name}'s song info caught up: you're skipping ${song.artist} - ${song.track || ""}.`);
     render();
     return;
   }
   // A different song announced later means P3 went straight into the next song.
   if ($("chain").checked) {
     skipping = song; returnAt = song.end; matchedReturn = false;
-    log(`P3 went straight into another song, still skipping: ${song.artist} - ${song.track || ""}`);
+    log(`${ch().name} went straight into another song, still skipping: ${song.artist} - ${song.track || ""}`);
   } else {
-    backToP3("P3 started a new song, back to P3.");
+    backToP3(`${ch().name} started a new song, back to ${ch().name}.`);
   }
 }
 
@@ -405,7 +423,7 @@ const spotifyPoint = (r) => r && r.item ? { uri: r.item.uri, context: r.context?
 
 async function flip() {
   if (mode === "off") return playP3();
-  if (mode === "spotify") return backToP3("Back button: P3 live. Your Spotify song waits where it was.");
+  if (mode === "spotify") return backToP3(`Back button: ${ch().name} live. Your Spotify song waits where it was.`);
   if (mode !== "p3") return;
   paused = false;
   mode = "spotify"; manual = true; skipping = null; returnAt = Infinity; spState = null;
@@ -466,7 +484,7 @@ async function watchSpotify() {
       if (restarted || wentBack) {
         spState = null;
         const pt = { ...prev, ms: Math.max(0, Math.min(expect, prev.len - 2000)) };
-        if (liveOnSpotify()) await backToP3("Back button (pressed in Spotify): P3 live. Your song waits where it was.", pt);
+        if (liveOnSpotify()) await backToP3(`Back button (pressed in Spotify): ${ch().name} live. Your song waits where it was.`, pt);
         else await ffBack();
         return;
       }
@@ -497,7 +515,7 @@ document.addEventListener("visibilitychange", () => {
   keepAwake();
   const away = (Date.now() - hiddenSince) / 1000;
   if (hiddenSince && away > 30) log(`Phone screen was off or P3 DJ was in the background for ${Math.round(away)} s. Android may have paused the app.`);
-  if (mode === "spotify" && Date.now() / 1000 >= returnAt) backToP3("Catching up: P3's song is over, back to P3.");
+  if (mode === "spotify" && Date.now() / 1000 >= returnAt) backToP3(`Catching up: ${ch().name}'s song is over, back to ${ch().name}.`);
   else if (mode !== "off") pollNowPlaying();
 });
 
@@ -673,6 +691,9 @@ async function init() {
   loadPool().catch((e) => log(e.message));
   showSource();
   $("music").onclick = openLibrary;
+  $("channel").innerHTML = CFG.channels.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
+  $("channel").value = ch().id;
+  $("channel").onchange = () => changeChannel($("channel").value);
   $("volume").value = store.get("volume") || "100";
   $("volume").oninput = onVolume;
   $("playPause").onclick = () => (mode !== "off" && !paused ? pauseAll() : resumeAll());
@@ -688,9 +709,9 @@ async function init() {
   $("skip").onclick = () => {
     if (mode === "off") playP3();
     else if (mode === "p3") skip();
-    else backToP3("You went back to P3.");
+    else backToP3(`You went back to ${ch().name}.`);
   };
-  p3.addEventListener("pause", () => { if (mode === "p3" && !p3.ended) log("P3 paused."); });
+  p3.addEventListener("pause", () => { if (mode === "p3" && !p3.ended) log(`${ch().name} paused.`); });
   liveMediaHandlers();
 }
 function liveMediaHandlers() {
@@ -701,7 +722,7 @@ function liveMediaHandlers() {
   navigator.mediaSession.setActionHandler("pause", () => pauseAll());
   navigator.mediaSession.setActionHandler("stop", () => stopAll());
 }
-// Live = P3 as it airs. Forfra = this morning's show from the start (forfra.js).
+// Live = a DR channel as it airs. Forfra = a P3 show from the start (forfra.js).
 async function showTab(tab) {
   store.set("tab", tab);
   const ffTab = tab === "forfra";

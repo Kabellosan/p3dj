@@ -1,4 +1,5 @@
-// P3 DJ Forfra: today's morning show from the start, with every P3 song swapped for your Spotify.
+// P3 DJ Forfra: a P3 show from the start (this morning's, Lange Fredag, or any from the past week),
+// with the P3 songs you don't like swapped for your Spotify.
 // The show audio comes from DR's own P3 stream, which keeps many hours of past audio. A GitHub
 // job notes the time of every song P3 announces (songlog branch), so we know where songs are.
 const FF = {
@@ -10,6 +11,8 @@ const FF = {
 const ff = {
   state: "off",       // off | show | spotify | paused
   hls: null, baseT: 0, anchor: null,
+  pick: null,         // the chosen show: { date, start, title }, or null for this morning's show
+  shows: [],          // P3's shows of the past week (songlog/shows.json)
   songs: [], logDate: null, logAt: 0, events: 0,
   fromAudio: false, audioUntil: 0,   // beta: song times found in the show's audio (tools/p3hosts.py) instead of P3's song info
   song: null,         // the P3 song being replaced
@@ -37,11 +40,12 @@ async function ffLoadAnchor() {
 const segAt = (t) => ff.anchor.seq + Math.floor((t - ff.anchor.t) / FF.SEG);
 const segTime = (s) => ff.anchor.t + (s - ff.anchor.seq) * FF.SEG;
 const segUrl = (s) => `${FF.BASE}${String(Math.floor(s / 2000) + 1).padStart(5, "0")}/seg_96000-${String(s).padStart(8, "0")}.ts`;
+const MAX_SEGS = 3200;   // about 6 hours per playlist; at its end the show carries on in a new one
 const liveEdge = () => Date.now() / 1000 - 20;
 
 // A playlist from time t up to (almost) live, played like a recording.
 function ffPlaylist(t) {
-  const first = segAt(t), last = segAt(liveEdge());
+  const first = segAt(t), last = Math.min(segAt(liveEdge()), first + MAX_SEGS);
   const lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:7", `#EXT-X-MEDIA-SEQUENCE:${first}`, "#EXT-X-PLAYLIST-TYPE:VOD"];
   for (let s = first; s <= last; s++) lines.push(`#EXTINF:${FF.SEG.toFixed(5)},`, segUrl(s));
   lines.push("#EXT-X-ENDLIST");
@@ -114,7 +118,7 @@ function ffSongsFromAudio(found, icy) {
   return songs.concat(icy.filter((s) => s.start > until));
 }
 async function ffLoadLog(force) {
-  const date = cphDate();
+  const date = ff.pick ? ff.pick.date : cphDate();
   if (!force && ff.logDate === date && Date.now() - ff.logAt < 60000) return;
   ff.logAt = Date.now();
   const getJson = async (name) => {
@@ -122,8 +126,11 @@ async function ffLoadLog(force) {
     return r.status === 404 ? null : r.json();
   };
   try {
-    const events = (await getJson(date)) || [];
-    const found = beta() ? await getJson(date + "-audio").catch(() => null) : null;
+    const [events, morning, rest] = await Promise.all([getJson(date).then((x) => x || []),
+      beta() ? getJson(date + "-audio").catch(() => null) : null,
+      beta() ? getJson(date + "-day-audio").catch(() => null) : null]);
+    if (date !== (ff.pick ? ff.pick.date : cphDate())) return;   // another show was picked meanwhile
+    const found = ffJoin(morning, rest);
     ff.events = events.length; ff.logDate = date;
     ff.fromAudio = !!(found && found.songs && found.songs.length);
     ff.audioUntil = ff.fromAudio ? (found.done ? Infinity : Date.parse(found.until) / 1000) : 0;
@@ -131,6 +138,21 @@ async function ffLoadLog(force) {
     if (ff.fromAudio) ff.events = ff.events || ff.songs.length;
   } catch (e) { log("Couldn't load today's song list: " + e.message); }
   ffRender();
+}
+// The morning show and the rest of the day are checked separately and overlap by a few minutes:
+// one list, with a song found in both kept once.
+function ffJoin(morning, rest) {
+  const files = [morning, rest].filter((f) => f && f.songs);
+  if (!files.length) return null;
+  const songs = [];
+  for (const f of files) for (const s of f.songs) {
+    const last = songs.at(-1);
+    // Music still on where a finished (or earlier) check stopped: that's as far as we know it.
+    const x = { start: s.start, end: s.end || (f.done || f !== files.at(-1) ? f.until : null) };
+    if (last && (last.end == null || x.start < last.end)) { if (last.end && (!x.end || x.end > last.end)) last.end = x.end; }
+    else songs.push(x);
+  }
+  return { songs, until: files.at(-1).until, done: !!(rest && rest.done) };
 }
 const songAt = (t) => ff.songs.find((s) => s.start <= t + 0.5 && (s.end == null || t < s.end - 2));
 
@@ -223,14 +245,14 @@ async function ffStart() {
   if (mode !== "off") await stopAll();
   await ffLoadLog(true);
   const [h, m] = ($("ffStartAt").value || "06:00").split(":").map(Number);
-  const start = Date.parse(`${cphDate()}T00:00:00Z`) / 1000 + h * 3600 + m * 60 - cphOffset();
-  if (start > liveEdge()) return log("That time hasn't happened yet today.");
+  const start = Date.parse(`${ff.pick ? ff.pick.date : cphDate()}T00:00:00Z`) / 1000 + h * 3600 + m * 60 - cphOffset();
+  if (start > liveEdge()) return log("That hasn't been on yet.");
   ff.handled.clear();
   if (!pool.length) loadPool().catch((e) => log(e.message));
-  if (beta() && ff.fromAudio) log(`Beta: today's ${ff.songs.length} songs were found in the show's audio, so you come back as the hosts start talking.`);
-  else if (beta()) log("Beta: today's show hasn't been checked yet (it follows the show from 05:55, a few minutes behind), so using P3's song info for now.");
-  if (!ff.events) log("No song list for today yet, so P3's songs will play.");
-  else if (!ff.fromAudio) log(`Today's song list has ${ff.songs.length} songs.`);
+  if (beta() && ff.fromAudio) log(`Beta: that day's ${ff.songs.length} songs were found in the show's audio, so you come back as the hosts start talking.`);
+  else if (beta()) log("Beta: this show hasn't been checked for songs yet, so using P3's song info for now.");
+  if (!ff.events) log("No song list for this show yet. P3's songs play, and back still swaps one for yours.");
+  else if (!ff.fromAudio) log(`The song list has ${ff.songs.length} songs.`);
   await ffPlayFrom(start);
   ffMediaHandlers();
 }
@@ -282,8 +304,9 @@ document.addEventListener("visibilitychange", () => {
 
 function ffRender() {
   if (ff.state === "off") {
-    $("ffSource").textContent = "Go' morgen P3 from the start";
-    $("ffNow").textContent = ff.events ? `Today's list: ${ff.songs.length} P3 songs${autoSwap() ? " swapped for yours" : ", press back to swap one for yours"}${ff.fromAudio ? " (beta: found in the audio)" : ""}` : "No song list for today yet";
+    $("ffSource").textContent = `${ff.pick ? ff.pick.title : "The morning show"} from the start`;
+    const inShow = ff.pick ? ff.songs.filter((s) => s.start >= ff.pick.start && s.start < ff.pick.end).length : ff.songs.length;
+    $("ffNow").textContent = inShow ? `${inShow} P3 songs${autoSwap() ? " swapped for yours" : ", press back to swap one for yours"}${ff.fromAudio ? " (beta: found in the audio)" : ""}` : "No song list for this show yet";
     $("ffBig").textContent = `Play from ${$("ffStartAt").value || "06:00"}`;
     $("ffBig").className = "go";
   } else if (ff.state === "spotify" || (ff.state === "paused" && ff.pausedFrom === "spotify")) {
@@ -295,7 +318,7 @@ function ffRender() {
   } else {
     const t = showTime(), behind = Math.max(0, Date.now() / 1000 - t);
     $("ffSource").textContent = "P3 · the show";
-    $("ffNow").textContent = `On air at ${clock(t)} · ${Math.floor(behind / 3600)} h ${Math.floor((behind % 3600) / 60)} min behind live`;
+    $("ffNow").textContent = behind > 86400 ? `On air ${dayName(t)} at ${clock(t)}` : `On air at ${clock(t)} · ${Math.floor(behind / 3600)} h ${Math.floor((behind % 3600) / 60)} min behind live`;
     const s = songAt(t);
     if (s && s.end != null) $("ffNow").textContent += `\nP3 plays ${s.artist}${s.track ? " - " + s.track : ""}`;
     $("ffBig").textContent = ff.state === "paused" ? "Paused" : s && s.end != null ? "My music instead of this song" : "Skip to my music";
@@ -344,9 +367,45 @@ async function ffSkipNow(who) {
   ffSwap({ title: "manual", start: t, end: next ? Math.min(next.start, t + 240) : t + 210, artist: "this bit", track: "of the show" });
 }
 
+// ---------- Which show ----------
+const dayName = (t) => new Date(t * 1000).toLocaleDateString("en-GB", { timeZone: "Europe/Copenhagen", weekday: "long", day: "numeric", month: "short" });
+const isFredag = (s) => /^lange\s?fredag/i.test(s.title);
+async function ffLoadShows() {
+  try {
+    const r = await fetch(`${FF.LOG}shows.json?t=${Date.now()}`, { cache: "no-store" });
+    if (r.ok) ff.shows = (await r.json()).shows.map((s) => ({ title: s.title, episode: s.episode, start: Date.parse(s.start) / 1000, end: Date.parse(s.end) / 1000 }));
+  } catch (e) { log("Couldn't load P3's list of shows: " + e.message); }
+  ffShowMenu();
+}
+// This morning's show and the latest Lange Fredag first, then every show of the past week by day.
+function ffShowMenu() {
+  const sel = $("ffShow"), aired = ff.shows.filter((s) => s.start < liveEdge() - 60).reverse();
+  const opt = (s, name) => `<option value="${s.start}">${esc(name)}</option>`;
+  const fredag = aired.find(isFredag);
+  let html = `<option value="">This morning's show</option>`;
+  if (fredag) html += opt(fredag, `Lange Fredag, ${dayName(fredag.start)}`);
+  const days = new Map();
+  for (const s of aired) { const d = dayName(s.start); days.set(d, [...(days.get(d) || []), s]); }
+  for (const [d, list] of days) html += `<optgroup label="${esc(d)}">${list.reverse().map((s) => opt(s, `${clock(s.start)} ${s.title}`)).join("")}</optgroup>`;
+  sel.innerHTML = html;
+  sel.value = ff.pick ? String(ff.pick.start) : "";
+}
+async function ffPick(value) {
+  const s = ff.shows.find((x) => String(x.start) === value);
+  const playing = ff.state !== "off";
+  if (playing) await ffStop();
+  ff.pick = s ? { ...s, date: new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Copenhagen" }).format(new Date(s.start * 1000)) } : null;
+  $("ffStartAt").value = s ? clock(s.start).replace(".", ":") : store.get("ffStartAt") || "06:00";
+  ff.songs = []; ff.events = 0; ff.fromAudio = false;
+  if (playing) await ffStart(); else await ffLoadLog(true);
+}
+
 function ffInit() {
   $("ffStartAt").value = store.get("ffStartAt") || "06:00";
-  $("ffStartAt").onchange = () => { store.set("ffStartAt", $("ffStartAt").value); ffRender(); };
+  $("ffStartAt").onchange = () => { if (!ff.pick) store.set("ffStartAt", $("ffStartAt").value); ffRender(); };
+  $("ffShow").onchange = () => ffPick($("ffShow").value);
+  $("ffShow").onfocus = () => { if (ff.shows.length) ffShowMenu(); };
+  ffLoadShows();
   $("ffFit").checked = store.get("ffFit") !== "0";
   $("ffFit").onchange = () => store.set("ffFit", $("ffFit").checked ? "1" : "0");
   $("ffBig").onclick = () => ff.state === "off" ? ffStart() : ff.state === "show" ? ffSkipNow()

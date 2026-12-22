@@ -1,14 +1,20 @@
-// Returns what P3 is playing right now, read from the public stream's ICY metadata.
+// Returns what a DR channel is playing right now (?channel=p4kbh; P3 without it), read from the
+// public stream's ICY metadata. The answer names the channel, so the app knows it was understood.
 // Songs look like "/ Artist - Title"; talk segments carry the show description.
 // Browsers can't read this themselves: the stream's CORS rules block the Icy-MetaData header.
-const STREAM = "https://live-icy.dr.dk/A/A05H.mp3";
+// Only these streams can be asked for. Same list as config.js.
+const STREAMS = new Map(Object.entries({
+  p3: "A05H", p1: "A03H", p2: "A04H", p5: "A28H", p6: "A29H", p8: "A22H",
+  p4kbh: "A08H", p4sjaelland: "A11H", p4fyn: "A07H", p4aarhus: "A14H", p4vest: "A09H",
+  p4nord: "A10H", p4trekanten: "A13H", p4syd: "A12H", p4esbjerg: "A15H", p4bornholm: "A06H",
+}));
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Cache-Control": "no-store" };
 
-async function readTitle(): Promise<string> {
+async function readTitle(code: string): Promise<string> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 8000);
   try {
-    const r = await fetch(STREAM, { headers: { "Icy-MetaData": "1", "User-Agent": "p3dj" }, signal: ctrl.signal });
+    const r = await fetch(`https://live-icy.dr.dk/A/${code}.mp3`, { headers: { "Icy-MetaData": "1", "User-Agent": "p3dj" }, signal: ctrl.signal });
     const metaint = Number(r.headers.get("icy-metaint"));
     if (!metaint || !r.body) throw new Error("no icy metadata");
     const reader = r.body.getReader();
@@ -67,8 +73,11 @@ Deno.serve(async (req) => {
     try { return Response.json(await resolveLink(link), { headers: cors }); }
     catch (e) { return Response.json({ error: String(e) }, { status: 400, headers: cors }); }
   }
+  const channel = new URL(req.url).searchParams.get("channel") || "p3";
+  const code = STREAMS.get(channel);
+  if (!code) return Response.json({ error: "unknown channel" }, { status: 400, headers: cors });
   try {
-    return Response.json({ ...parse(await readTitle()), at: Date.now() }, { headers: cors });
+    return Response.json({ ...parse(await readTitle(code)), channel, at: Date.now() }, { headers: cors });
   } catch (e) {
     return Response.json({ error: String(e) }, { status: 502, headers: cors });
   }

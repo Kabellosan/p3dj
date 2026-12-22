@@ -18,6 +18,7 @@
   .card { background:var(--card); border-radius:14px; padding:16px; margin:14px 0; }
   label { display:block; font-size:14px; color:var(--muted); margin:10px 0 4px; }
   input { width:100%; padding:11px; border-radius:9px; border:1px solid #333; background:#000; color:var(--fg); font-size:16px; }
+  select { width:100%; padding:11px; border-radius:9px; border:1px solid #333; background:#000; color:var(--fg); font-size:16px; }
   button { padding:12px 18px; border-radius:999px; border:0; background:#333; color:var(--fg); font-weight:600; font-size:16px; }
   button.go { background:var(--accent); color:#000; }
   .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; align-items:center; }
@@ -57,7 +58,7 @@
 <main>
   <h1>P3 DJ <span id="ver" class="muted" style="font-size:13px;font-weight:400"></span></h1>
   <button id="update" class="go hidden" style="margin:8px 0">Update</button>
-  <div class="muted">The P3 hosts with your own music. Live: skip a bad song as it airs. Forfra: this morning's show from the start, every song swapped for yours.</div>
+  <div class="muted">DR's radio hosts with your own music. Live: skip a bad song as it airs. Forfra: hear a P3 show from the start, like this morning's or Friday's Lange Fredag.</div>
 
   <div class="card" id="setup">
     <div id="clientIdBox">
@@ -86,11 +87,13 @@
       <button id="ffFwd" aria-label="Forward 30 seconds" style="font-size:15px">+30</button>
       <button id="ffNext" disabled aria-label="Next Spotify song">⏭</button>
     </div>
-    <label for="ffStartAt">Start the show at</label>
+    <label for="ffShow">Show</label>
+    <select id="ffShow"></select>
+    <label for="ffStartAt">Start at</label>
     <input type="time" id="ffStartAt" value="06:00">
     <label class="toggle"><input type="checkbox" id="ffAuto"> Swap every P3 song for mine automatically (off: P3's songs play, and back swaps one)</label>
     <label class="toggle"><input type="checkbox" id="ffFit"> Pick songs of mine about as long as P3's</label>
-    <label class="toggle"><input type="checkbox" id="ffBeta"> Beta: find the songs in the show's audio, so you're back the moment the hosts talk (weekdays, a few minutes behind live)</label>
+    <label class="toggle"><input type="checkbox" id="ffBeta"> Beta: find the songs in the show's audio, so you're back the moment the hosts talk (the morning show and Lange Fredag are ready a few minutes behind live, other shows later)</label>
     <label>Switching to your music at the wrong moment?</label>
     <div class="row" style="margin-top:0"><button id="ffEarlier">Switch earlier</button><button id="ffLater">Later</button><span class="muted" id="ffLeadVal"></span></div>
     <div class="muted" style="margin-top:10px">P3's songs play as normal. Don't like one? Press your car's back button (or the big button): your Spotify plays instead, and when your song ends the show carries on where P3's song ended. Press back again to go straight back to the hosts.</div>
@@ -98,6 +101,8 @@
 
   <div class="card hidden" id="radio">
     <div id="liveTop">
+    <label for="channel" style="margin-top:0">Channel</label>
+    <select id="channel" style="margin-bottom:14px"></select>
     <div id="source">P3 live</div>
     <div id="now">Tap play to start</div>
     <button id="skip" disabled>Play P3</button>
@@ -132,8 +137,8 @@
   <audio id="ffAudio" preload="none"></audio>
 </main>
 <script src="hls.min.js?v=1.5.20"></script>
-<script src="config.js?v=22"></script>
-<script src="app.js?v=26"></script>
-<script src="forfra.js?v=26"></script>
+<script src="config.js?v=27"></script>
+<script src="app.js?v=27"></script>
+<script src="forfra.js?v=27"></script>
 </body>
 </html>
