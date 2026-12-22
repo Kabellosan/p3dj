@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.IBinder
 import com.spotify.android.appremote.api.ConnectionParams
 import com.spotify.android.appremote.api.Connector
@@ -21,6 +23,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * Keeps the Spotify app awake while you listen, without opening it.
@@ -114,9 +118,21 @@ object SpotifyRemote {
     private fun explain(e: Throwable): String = when (e) {
         is CouldNotFindSpotifyApp -> "The Spotify app isn't installed"
         is NotLoggedInException -> "Log in to the Spotify app first"
-        is UserNotAuthorizedException -> "Spotify doesn't recognise Radio DJ yet (add its fingerprint in the Spotify dashboard, then reconnect)"
+        // Spotify says the same thing for a fingerprint that doesn't match and for a missing permission.
+        is UserNotAuthorizedException -> "Spotify refused. Compare the app ID and fingerprint below with the Spotify dashboard, " +
+            "then tap Connect Spotify again. Spotify's words: ${e.message?.take(160)}"
         else -> "${e.javaClass.simpleName}: ${e.message?.take(120)}"
     }
+
+    /** SHA-1 of the certificate this copy of the app is signed with, as the Spotify dashboard wants it. */
+    fun fingerprint(context: Context): String = runCatching {
+        val pm = context.packageManager
+        @Suppress("DEPRECATION")
+        val certs = if (Build.VERSION.SDK_INT >= 28)
+            pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo?.apkContentsSigners
+        else pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures
+        MessageDigest.getInstance("SHA-1").digest(certs!!.first().toByteArray()).joinToString(":") { "%02X".format(Locale.US, it) }
+    }.getOrDefault("unknown")
 
     // ---------- Local controls, used when Spotify's servers can't reach the phone ----------
     fun pause() { remote?.takeIf { it.isConnected }?.playerApi?.pause() }
