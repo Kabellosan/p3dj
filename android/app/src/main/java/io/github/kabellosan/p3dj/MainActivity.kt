@@ -302,7 +302,7 @@ class MainActivity : ComponentActivity() {
         browsing = where
         upOne.isEnabled = where != null
         render()
-        if (where != null) scroll.post { scroll.smoothScrollTo(0, shList.top + showPanel.top) }
+        scroll.post { scroll.smoothScrollTo(0, if (where == null) 0 else shList.top + showPanel.top) }
     }
 
     private fun heading(t: String) = TextView(this).apply { text = t; textSize = 17f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(14), 0, 0) }

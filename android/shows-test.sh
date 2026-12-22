@@ -36,8 +36,8 @@ prefs ''
 adb logcat -c; adb shell am start -W -n $PKG/io.github.kabellosan.p3dj.MainActivity >/dev/null || fail "launch"; sleep 3
 tap "Shows"; sleep 2; shot 0-yay-or-nay
 [ -n "$(find_text 'Yay or nay')" ] || fail "no yay-or-nay start"
-tap "Yay"; tap "Done"
-for _ in $(seq 40); do [ -n "$(find_text 'Suggestions for you')" ] && break; sleep 1; done
+tap "Yay\""; tap "Done"
+for i in $(seq 30); do [ -n "$(find_text 'Suggestions for you')" ] && break; [ "$i" = 10 ] && adb shell input swipe 160 520 160 320 400; sleep 1; done
 [ -n "$(find_text 'Suggestions for you')" ] || fail "no suggestions"
 shot 1-suggestions
 tap "Your taste profile"; sleep 2; shot 1b-taste
