@@ -10,6 +10,10 @@
     <!-- So we can find the Spotify app and wake it up. -->
     <queries>
         <package android:name="com.spotify.music" />
+        <!-- The phone's voice, for reading out suggestions. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
 
     <application

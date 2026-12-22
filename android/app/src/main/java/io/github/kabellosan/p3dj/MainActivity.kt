@@ -19,7 +19,10 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -59,6 +62,22 @@ class MainActivity : ComponentActivity() {
     private lateinit var ffStop: Button
     private lateinit var ffStartAt: EditText
     private lateinit var ffLead: TextView
+    private lateinit var showPanel: LinearLayout
+    private lateinit var tabShows: Button
+    private lateinit var shSource: TextView
+    private lateinit var shNow: TextView
+    private lateinit var shAnswer: TextView
+    private lateinit var shControls: LinearLayout
+    private lateinit var shPause: Button
+    private lateinit var shList: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var shLanguage: Button
+    private lateinit var tryShow: Button
+    private var shListed: Any? = null
+    private lateinit var talk: Talk
+    private val hear = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(::asked)
+    }
 
     private val bg = Color.parseColor("#111111")
     private val red = Color.parseColor("#FF001E")
@@ -67,7 +86,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Spotify.init(this)
+        Shows.init(this)
+        talk = Talk(this)
         setContentView(buildUi())
+        onBackPressedDispatcher.addCallback(this, upOne)
         handleLogin(intent)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -76,12 +98,14 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { Dj.state.collect { render() } }
         lifecycleScope.launch { SpotifyRemote.status.collect { render() } }
         lifecycleScope.launch { Forfra.state.collect { render() } }
+        lifecycleScope.launch { Shows.state.collect { render() } }
         lifecycleScope.launch { while (true) { render(); delay(1000) } }
     }
 
     override fun onStart() {
         super.onStart()
         visible = true
+        Shows.warmUp()
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
         future.addListener({ controller = runCatching { future.get() }.getOrNull(); render() }, MoreExecutors.directExecutor())
@@ -92,6 +116,11 @@ class MainActivity : ComponentActivity() {
         controller?.release()
         controller = null
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        talk.close()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -147,11 +176,13 @@ class MainActivity : ComponentActivity() {
         wake.show("Waking Spotify in the background: ${SpotifyRemote.status.value}")
         logView.show(st.log.joinToString("\n"))
         renderForfra()
+        renderShows()
     }
 
     private fun tab(): String = Spotify.pref("tab") ?: "live"
     private fun showTab(t: String) {
         Spotify.setPref("tab", t)
+        if (t != "shows" && Shows.active) Shows.stop()
         if (t == "forfra" && Dj.state.value.mode != Dj.Mode.OFF) controller?.stop()
         if (t == "live" && Forfra.active) Forfra.stop()
         render()
@@ -159,9 +190,11 @@ class MainActivity : ComponentActivity() {
 
     private fun renderForfra() {
         val ff = tab() == "forfra"
-        livePanel.visibility = if (ff) View.GONE else View.VISIBLE
+        livePanel.visibility = if (tab() == "live") View.VISIBLE else View.GONE
+        showPanel.visibility = if (tab() == "shows") View.VISIBLE else View.GONE
         ffPanel.visibility = if (ff) View.VISIBLE else View.GONE
-        tint(tabLive, if (ff) bg else Color.parseColor("#333333"), Color.WHITE)
+        tint(tabLive, if (tab() == "live") Color.parseColor("#333333") else bg, Color.WHITE)
+        tint(tabShows, if (tab() == "shows") Color.parseColor("#333333") else bg, Color.WHITE)
         tint(tabFf, if (ff) Color.parseColor("#333333") else bg, Color.WHITE)
         val st = Forfra.state.value
         when (st.mode) {
@@ -185,6 +218,172 @@ class MainActivity : ComponentActivity() {
         ffP3.visibility = if (st.mode == Forfra.Mode.SPOTIFY) View.VISIBLE else View.GONE
         ffStop.visibility = if (st.mode == Forfra.Mode.OFF) View.GONE else View.VISIBLE
         ffLead.show("Switching ${Forfra.lead()} s early")
+    }
+
+    // ---------- Shows ----------
+    private fun renderShows() {
+        val st = Shows.state.value
+        val e = st.episode
+        shSource.show(if (e != null) Shows.showOf(e).title.uppercase() else "DR'S SHOWS")
+        shSource.setTextColor(red)
+        shNow.show(e?.title ?: if (st.loading && st.picks.isEmpty()) "Getting the shows from DR…" else "What do you feel like?")
+        shAnswer.show(st.answer)
+        shAnswer.visibility = if (st.answer.isEmpty()) View.GONE else View.VISIBLE
+        shControls.visibility = if (e == null) View.GONE else View.VISIBLE
+        shPause.show(if (controller?.playWhenReady == true) "Pause" else "Play")
+        shLanguage.show(if (Talk.language == "da-DK") "I talk Danish (tap for English)" else "I talk English (tap for Danish)")
+        val top = st.picks.firstOrNull()
+        tryShow.visibility = if (top == null) View.GONE else View.VISIBLE
+        top?.let { tryShow.show("Or a show? ${it.show.title}: ${it.episode.title}") }
+
+        // While browsing, only a new place, episode or batch of feeds redraws the list.
+        val listed: Any = browsing?.let { Triple(it, e?.key, st.loading) } ?: (st.options to st.picks)
+        if (shListed == listed) return
+        shListed = listed
+        shList.removeAllViews()
+        browsing?.let { showBrowser(it); return }
+        if (st.options.isNotEmpty()) addPicks("You asked for", st.options, numbered = true)
+        addPicks("Suggestions for you", st.picks)
+    }
+
+    private fun addPicks(title: String, picks: List<Pick>, numbered: Boolean = false) {
+        if (picks.isEmpty()) return
+        shList.addView(heading(title))
+        picks.forEachIndexed { i, p ->
+            val label = (if (numbered) "${i + 1}. " else "") + "${p.show.title}: ${p.episode.title}\n${p.why} · ${(p.episode.seconds + 30) / 60} min"
+            row(label) { playShow(p.episode) }
+        }
+    }
+
+    /** Goes through the player's own connection, so Android keeps it running with the screen off. */
+    private fun playShow(e: Episode) {
+        val c = controller ?: return
+        talk.quiet()
+        Spotify.setPref("tab", "shows")
+        if (Shows.state.value.episode?.key != e.key) c.setMediaItem(Shows.item(e))
+        c.prepare()
+        c.play()
+        render()
+    }
+
+    private fun startTalking() {
+        talk.quiet()
+        try { hear.launch(Talk.listen()) }
+        catch (_: android.content.ActivityNotFoundException) { typeInstead() }
+    }
+
+    private fun typeInstead() {
+        val box = EditText(this).apply { hint = "latest Prompt, fun satire, true crime…"; isSingleLine = true }
+        AlertDialog.Builder(this).setTitle("What do you feel like?").setView(box)
+            .setPositiveButton("Find") { _, _ -> asked(box.text.toString()) }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun asked(text: String) {
+        if (text.isBlank()) return
+        lifecycleScope.launch {
+            val r = Shows.ask(text)
+            talk.say(r.text) {
+                if (r.radio) { showTab("live"); play() } else r.play?.let { playShow(it) }
+            }
+        }
+    }
+
+    /** Where you are when browsing: null is the front page, "" the list of all shows, otherwise a show. */
+    private var browsing: String? = null
+    private val upOne = object : OnBackPressedCallback(false) { override fun handleOnBackPressed() = browse(if (browsing.isNullOrEmpty()) null else "") }
+
+    private fun browse(where: String?) {
+        browsing = where
+        upOne.isEnabled = where != null
+        render()
+        if (where != null) scroll.post { scroll.smoothScrollTo(0, shList.top + showPanel.top) }
+    }
+
+    private fun heading(t: String) = TextView(this).apply { text = t; textSize = 17f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(14), 0, 0) }
+    private fun row(label: String, onClick: () -> Unit) = shList.addView(button(label, onClick = onClick).apply {
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        setPadding(dp(16), dp(10), dp(16), dp(10))
+    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+
+    private fun showBrowser(where: String) {
+        val show = Catalogue.bySlug[where]
+        shList.addView(gap(12))
+        row(if (show == null) "← Back to suggestions" else "← All shows") { browse(if (show == null) null else "") }
+        if (show == null) {
+            val all = Catalogue.shows.filter { Shows.episodes(it).isNotEmpty() }
+            if (all.isEmpty()) shList.addView(heading("DR's shows aren't loaded yet. Is there signal?"))
+            for ((mood, shows) in all.groupBy { it.moods.first() }.toSortedMap()) {
+                shList.addView(heading(mood.label))
+                for (s in shows.sortedBy { it.title.lowercase() }) row(s.title) { browse(s.slug) }
+            }
+            return
+        }
+        shList.addView(heading(show.title))
+        shList.addView(TextView(this).apply { text = Shows.about(show); textSize = 14f; setTextColor(Color.parseColor("#9A9A9A")) })
+        val day = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault())
+        for (e in Shows.episodes(show)) {
+            val mark = when { Shows.isDone(e) -> " · heard"; Shows.minutesIn(e) > 0 -> " · ${Shows.minutesIn(e)} min in"; else -> "" }
+            row("${e.title}\n${day.format(java.util.Date(e.dateMs))} · ${(e.seconds + 30) / 60} min$mark") { playShow(e) }
+        }
+    }
+
+    private fun pickTopics() {
+        val on = Shows.topics().toMutableSet()
+        AlertDialog.Builder(this).setTitle("What do you like?")
+            .setMultiChoiceItems(Mood.entries.map { it.label }.toTypedArray(), Mood.entries.map { it in on }.toBooleanArray()) { _, i, yes ->
+                if (yes) on += Mood.entries[i] else on -= Mood.entries[i]
+            }
+            .setPositiveButton("Save") { _, _ -> Shows.pickTopics(on) }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun showLearned() {
+        val l = Shows.learned()
+        AlertDialog.Builder(this).setTitle("What Radio DJ has learned")
+            .setMessage(if (l.isEmpty()) "Nothing yet. It learns from what you finish, what you skip in the first two minutes, and the topics you pick. It stays on this phone."
+                else l.joinToString("\n") + "\n\nThis stays on this phone.")
+            .setPositiveButton("OK", null)
+            .setNeutralButton("Forget it all") { _, _ -> Shows.forget() }.show()
+    }
+
+    private fun buildShows(col: LinearLayout) {
+        val wide = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        fun third() = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+        shSource = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; letterSpacing = 0.06f }
+        col.addView(shSource)
+        shNow = TextView(this).apply { textSize = 19f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
+        col.addView(shNow)
+        col.addView(gap(14))
+        col.addView(button("Tap and talk", green, Color.BLACK) { startTalking() }
+            .apply { textSize = 26f; layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(110)) })
+        shAnswer = TextView(this).apply { textSize = 16f; setTextColor(Color.WHITE); setPadding(0, dp(8), 0, dp(4)) }
+        col.addView(shAnswer)
+        shControls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(button("−30 s") { Shows.seek(-30) }, third())
+        shPause = button("Pause") { controller?.let { if (it.playWhenReady) it.pause() else { it.prepare(); it.play() } }; render() }
+        row.addView(shPause, third())
+        row.addView(button("+30 s") { Shows.seek(30) }, third())
+        shControls.addView(row)
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row2.addView(button("Something else") { Shows.next() }, third())
+        row2.addView(button("More like this") { Shows.moreLikeThis() }, third())
+        row2.addView(button("Not for me") { Shows.notForMe() }, third())
+        shControls.addView(row2)
+        col.addView(shControls)
+        col.addView(gap(6))
+        col.addView(button("Browse all shows") { browse("") }, wide)
+        shList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(shList)
+        col.addView(gap(10))
+        col.addView(button("Type instead of talking") { typeInstead() }, wide)
+        col.addView(button("Pick topics you like") { pickTopics() }, wide)
+        col.addView(button("What it has learned about you") { showLearned() }, wide)
+        shLanguage = button("") { Talk.language = if (Talk.language == "da-DK") "en-US" else "da-DK"; render() }
+        col.addView(shLanguage, wide)
+        col.addView(TextView(this).apply {
+            text = "Say a show (\"latest Prompt\"), a mood (\"fun satire\", \"feeling religious\", \"murder mystery\"), or ask \"what else have you got?\". The suggestions learn from what you finish and what you skip, and that stays on this phone. In the car, next brings something else and back jumps 30 seconds back."
+            setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f
+        })
     }
 
     private fun play() {
@@ -302,12 +501,17 @@ class MainActivity : ComponentActivity() {
         tabFf = button("Forfra") { showTab("forfra") }
         tabs.addView(tabLive, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         tabs.addView(tabFf, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        tabShows = button("Shows") { showTab("shows") }
+        tabs.addView(tabShows, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         col.addView(tabs)
         col.addView(gap(14))
         val outer = col
         ffPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         buildForfra(ffPanel)
         outer.addView(ffPanel)
+        showPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        buildShows(showPanel)
+        outer.addView(showPanel)
         livePanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         outer.addView(livePanel)
         run {
@@ -339,6 +543,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         col.addView(nextSong, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        tryShow = button("") { Shows.state.value.picks.firstOrNull()?.let { playShow(it.episode) } }.apply { textSize = 14f }
+        col.addView(tryShow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
         }
         col.addView(gap(20))
 
@@ -368,7 +574,7 @@ class MainActivity : ComponentActivity() {
         logView = TextView(this).apply { textSize = 12f; setTextColor(Color.parseColor("#9A9A9A")) }
         col.addView(logView)
 
-        return ScrollView(this).apply {
+        scroll = ScrollView(this).apply {
             setBackgroundColor(bg)
             clipToPadding = false
             addView(col)
@@ -378,6 +584,8 @@ class MainActivity : ComponentActivity() {
                 v.setPadding(b.left, b.top, b.right, b.bottom)
                 WindowInsetsCompat.CONSUMED
             }
-        }.also { render() }
+        }
+        render()
+        return scroll
     }
 }
