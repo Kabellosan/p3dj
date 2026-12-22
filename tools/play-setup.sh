@@ -2,6 +2,10 @@
 # One-time setup, run by the app's owner in Google Cloud Shell. Makes the robot account that lets this
 # repository's GitHub Actions (and nothing else) send test versions to Google Play. No key file is made:
 # GitHub proves who it is each time. Free, no billing account needed. Safe to run again.
+#
+# Afterwards, invite the robot's address in Play Console (Users and permissions), for this app only, with:
+#   View app information, Release apps to testing tracks, and, until the app has been published for the
+#   first time, Edit and delete draft apps. Without the last one Google refuses the final step (403).
 set -Eeuo pipefail
 
 PROJECT=radio-dj-px-7k3q

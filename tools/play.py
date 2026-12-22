@@ -43,8 +43,7 @@ def call(method, path, body=None, data=None):
             text = json.loads(text)["error"]["message"]
         except (ValueError, KeyError, TypeError):
             pass
-        what = path.split("/edits", 1)[1].split("?")[0].split("/", 2)[-1] or "open an edit"
-        raise PlayError(f"Google Play said {e.code}: {text} ({method} {what})") from None
+        raise PlayError(f"Google Play said {e.code}: {text} ({method} {path.split(PACKAGE)[1]})") from None
 
 
 def next_version(edit):

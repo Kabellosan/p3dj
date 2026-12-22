@@ -10,7 +10,7 @@ name: Play test release
 on:
   push:
     branches: [main]
-    paths: ["android/**"]
+    paths: ["android/**", ".github/workflows/play.yml", "tools/play.py"]   # a fix to the sending sends again
   pull_request:          # only checks that Google and the signing key let us in; sends nothing
     paths: [".github/workflows/play.yml", "tools/play.py", "tools/play-setup.sh"]
   workflow_dispatch:
