@@ -43,7 +43,9 @@ object Shows {
     const val PREFIX = "show:"
 
     data class State(val episode: Episode? = null, val picks: List<Pick> = emptyList(), val options: List<Pick> = emptyList(),
-                     val answer: String = "", val loading: Boolean = false)
+                     val answer: String = "", val loading: Boolean = false,
+                     /** Off: this listen is kept out of what the app learns. */
+                     val learning: Boolean = true)
 
     /** What to say back, and what to play once it's said. */
     data class Reply(val text: String, val play: Episode? = null, val radio: Boolean = false)
@@ -85,6 +87,11 @@ object Shows {
     fun minutesIn(e: Episode): Int = if (taste.started(e)) taste.spot(e) / 60 else 0
     fun topics() = taste.topics()
     fun pickTopics(t: Set<Mood>) { taste.pickTopics(t); save(); refresh() }
+    fun toggleLearning() {
+        val on = !_state.value.learning
+        _state.value = _state.value.copy(learning = on)
+        Dj.log(if (on) "This listen counts again." else "This listen won't affect your suggestions.")
+    }
     fun learned() = taste.summary(Catalogue.shows)
     fun forget() { taste.forget(); save(); refresh() }
     fun moreLikeThis() { val e = _state.value.episode ?: return; taste.more(showOf(e)); save(); Dj.log("More like ${showOf(e).title}."); refresh() }
@@ -170,7 +177,7 @@ object Shows {
         left(movedOn = e != null)
         if (e == null) return
         lastPos = (startMs(e) / 1000).toInt(); heard = 0
-        _state.value = _state.value.copy(episode = e, options = emptyList())
+        _state.value = _state.value.copy(episode = e, options = emptyList(), learning = true)
         Dj.log("${showOf(e).title}: ${e.title}")
         refresh()
         loop = scope.launch {
@@ -188,7 +195,7 @@ object Shows {
     private fun left(movedOn: Boolean) {
         val e = _state.value.episode ?: return
         loop?.cancel(); loop = null
-        taste.left(showOf(e), e, lastPos, heard, movedOn)
+        taste.left(showOf(e), e, lastPos, heard, movedOn, _state.value.learning)
         save()
         _state.value = _state.value.copy(episode = null)
     }
@@ -217,7 +224,7 @@ object Shows {
 
     fun ended() {
         val e = _state.value.episode ?: return
-        taste.finished(showOf(e), e); save()
+        taste.finished(showOf(e), e, _state.value.learning); save()
         val part = Picker.following(e, episodes(showOf(e)), taste)
         if (part != null) { Dj.log("On to the next part."); play(part) } else playPick("That was the end, here's another one.")
     }

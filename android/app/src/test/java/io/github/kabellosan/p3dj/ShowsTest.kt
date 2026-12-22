@@ -17,7 +17,7 @@ class ShowsTest {
     private val feeds = shows.associate { s -> s.slug to (1..5).map { ep(s.slug, it) } }
 
     private fun play(text: String): String? = (Asker.parse(text, shows) as? Ask.Play)?.show?.slug
-    private fun find(text: String, f: Map<String, List<Episode>> = feeds, t: Taste = Taste()) =
+    private fun find(text: String, f: Map<String, List<Episode>> = feeds, t: Taste = Taste(clock = { now })) =
         Asker.find(Asker.parse(text, shows) as Ask.Find, shows, f, t, now)
 
     // ---------- DR's feed ----------
@@ -90,7 +90,7 @@ class ShowsTest {
     private val series = listOf(ep("kup", 5, "3:3 Diamanten", 1), ep("kup", 4, "2:3 Diamanten", 1), ep("kup", 3, "1:3 Diamanten", 1), ep("kup", 2, "2:2 Louvre", 9))
 
     @Test fun seriesStartAtPartOne() {
-        val t = Taste()
+        val t = Taste(clock = { now })
         assertEquals("3", Picker.next(show("kup"), series, t)!!.id)
         t.finished(show("kup"), series[2])
         assertEquals("4", Picker.next(show("kup"), series, t)!!.id)
@@ -102,52 +102,94 @@ class ShowsTest {
         assertNull(ep("radioavisen", 1, "Seneste nyt kl. 07:00").part)
     }
     @Test fun carriesOnWhereYouLeft() {
-        val t = Taste(); val e = feeds["prompt"]!!
+        val t = Taste(clock = { now }); val e = feeds["prompt"]!!
         t.left(show("prompt"), e[3], 700, 700, true)
         assertEquals(e[3], Picker.next(show("prompt"), e, t))
-        assertEquals(700, Taste(t.toJson()).spot(e[3]))
+        assertEquals(700, Taste(t.toJson()) { now }.spot(e[3]))
     }
 
     // ---------- Learning ----------
     @Test fun finishingRaisesAndSkippingLowers() {
-        val t = Taste(); val s = show("kup"); val e = feeds["kup"]!!
+        val t = Taste(clock = { now }); val s = show("kup"); val e = feeds["kup"]!!
         t.left(s, e[0], 1790, 1790, false)
-        assertTrue(t.isDone(e[0])); assertTrue(t.likes(s) > 1)
+        assertTrue(t.isDone(e[0])); assertTrue(t.likes(s) > 0)
         assertTrue("crime in general too", t.likes(show("faengsel")) > 0)
         val before = t.likes(s)
         t.left(s, e[1], 20, 20, false)
         assertEquals("a pause says nothing", before, t.likes(s), 0.0)
         t.left(s, e[2], 20, 20, true)
         assertTrue(t.likes(s) < before)
-        assertEquals(t.likes(s), Taste(t.toJson()).likes(s), 1e-9)
+        assertEquals(t.likes(s), Taste(t.toJson()) { now }.likes(s), 1e-9)
     }
     @Test fun finishingCountsOnce() {
-        val t = Taste(); val s = show("kup"); val e = feeds["kup"]!![0]
+        val t = Taste(clock = { now }); val s = show("kup"); val e = feeds["kup"]!![0]
         t.finished(s, e); val once = t.likes(s)
         t.left(s, e, 1800, 1800, true)
         assertEquals(once, t.likes(s), 0.0)
     }
+    private fun binge(t: Taste, slug: String, n: Int) = (100 until 100 + n).forEach { t.finished(show(slug), ep(slug, it)) }
+    private fun lead(p: Pick) = p.show.moods.first()
+
     @Test fun suggestionsFollowYourTaste() {
-        val t = Taste()
-        for (i in 0..2) t.finished(show("i-god-tro"), feeds["i-god-tro"]!![i])
+        val t = Taste(clock = { now })
+        binge(t, "i-god-tro", 6); binge(t, "prompt", 5)          // prompt last, so religion isn't what was just on
         val p = Picker.suggest(shows, feeds, t, now)
-        assertEquals("i-god-tro", p.first().show.slug)
-        assertEquals("one per show", p.size, p.map { it.show }.toSet().size)
-        assertTrue("room for something new", p.take(4).any { !t.tried(it.show) })
+        assertTrue("i-god-tro" in p.take(2).map { it.show.slug })
+        assertEquals("You like I god tro", p.first { it.show.slug == "i-god-tro" }.why)
         assertEquals("steady through the day", p, Picker.suggest(shows, feeds, t, now + 1000))
-        t.notForMe(show("i-god-tro"), feeds["i-god-tro"]!![3]); t.notForMe(show("i-god-tro"), feeds["i-god-tro"]!![4])
-        assertNotEquals("i-god-tro", Picker.suggest(shows, feeds, t, now).first().show.slug)
+        t.notForMe(show("i-god-tro"), feeds["i-god-tro"]!![0]); t.notForMe(show("i-god-tro"), feeds["i-god-tro"]!![1])
+        assertFalse("i-god-tro" in Picker.suggest(shows, feeds, t, now).map { it.show.slug })
+    }
+
+    // ---------- Not getting stuck ----------
+    @Test fun aHeavyStartInOneTopicDoesntBoxYouIn() {
+        val t = Taste(clock = { now })
+        for (s in listOf("kup", "faengsel", "djaevlen-i-detaljen")) binge(t, s, 10)
+        for (d in 0..30) {
+            val p = Picker.suggest(shows, feeds, t, now + d * day)
+            assertEquals("six different topics", 6, p.map(::lead).toSet().size)
+            assertTrue(p[2].why.startsWith("Something different") && lead(p[2]) != Mood.CRIME && !t.tried(p[2].show))
+        }
+        val seen = (0..30).flatMap { d -> Picker.suggest(shows, feeds, t, now + d * day).map(::lead) }.toSet()
+        assertTrue("nearly every topic turns up within a month, got ${seen.size}", seen.size >= shows.map { it.moods.first() }.toSet().size - 2)
+    }
+    @Test fun oneListenBarelyCounts() {
+        val t = Taste(clock = { now }); val s = show("kup")
+        binge(t, "kup", 1); val one = t.likes(s)
+        binge(t, "kup", 9); val ten = t.likes(s)
+        assertTrue("$one vs $ten", one < 0.45 && ten > 2 * one)
+    }
+    @Test fun oldListeningFades() {
+        var time = now
+        val t = Taste { time }; binge(t, "kup", 5)
+        val fresh = t.likes(show("kup")); time += 180 * day
+        assertTrue(t.likes(show("kup")) < fresh / 3)
+    }
+    @Test fun skippingNeverCountsAgainstATopic() {
+        val t = Taste(clock = { now })
+        repeat(50) { t.left(show("kup"), ep("kup", 200 + it), 10, 10, true) }
+        assertTrue(t.likes(show("kup")) < 0)
+        assertEquals(0.0, t.likesMood(Mood.CRIME), 0.0)
+        assertEquals(0.0, t.likes(show("faengsel")), 0.0)
+    }
+    @Test fun aListenCanBeLeftOut() {
+        val t = Taste(clock = { now }); val e = feeds["kup"]!!
+        t.left(show("kup"), e[0], 900, 900, true, count = false)
+        t.finished(show("kup"), e[1], count = false)
+        assertEquals(0.0, t.likes(show("kup")), 0.0)
+        assertEquals(900, t.spot(e[0])); assertTrue(t.isDone(e[1]))
+        assertTrue(t.summary(shows).isEmpty())
     }
     @Test fun oldNewsIsNotSuggested() {
         val old = mapOf("tiden" to listOf(ep("tiden", 1, daysOld = 60)), "kup" to listOf(ep("kup", 1, daysOld = 900)))
         assertEquals("kup", Picker.suggest(shows, old, Taste(), now).first().show.slug)
     }
     @Test fun topicsYouPickCountAndCanBeForgotten() {
-        val t = Taste()
+        val t = Taste(clock = { now })
         t.pickTopics(setOf(Mood.RELIGION))
         assertEquals(setOf(Mood.RELIGION), t.topics())
-        assertTrue(Mood.RELIGION in Picker.suggest(shows, feeds, t, now).first().show.moods)
-        assertEquals(listOf("Faith and religion: a lot"), t.summary(shows))
+        assertTrue(Picker.suggest(shows, feeds, t, now).take(2).any { lead(it) == Mood.RELIGION })
+        assertEquals(listOf("Faith and religion: you picked this"), t.summary(shows))
         t.finished(show("kup"), feeds["kup"]!![0])
         t.forget()
         assertTrue(t.summary(shows).isEmpty())

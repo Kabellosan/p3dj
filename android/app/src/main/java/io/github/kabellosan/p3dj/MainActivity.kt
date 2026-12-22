@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var shAnswer: TextView
     private lateinit var shControls: LinearLayout
     private lateinit var shPause: Button
+    private lateinit var shLearning: Button
     private lateinit var shList: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var shLanguage: Button
@@ -231,6 +232,7 @@ class MainActivity : ComponentActivity() {
         shAnswer.visibility = if (st.answer.isEmpty()) View.GONE else View.VISIBLE
         shControls.visibility = if (e == null) View.GONE else View.VISIBLE
         shPause.show(if (controller?.playWhenReady == true) "Pause" else "Play")
+        shLearning.show(if (st.learning) "Don't learn from this one" else "Not learning from this one (tap to undo)")
         shLanguage.show(if (Talk.language == "da-DK") "I talk Danish (tap for English)" else "I talk English (tap for Danish)")
         val top = st.picks.firstOrNull()
         tryShow.visibility = if (top == null) View.GONE else View.VISIBLE
@@ -339,7 +341,7 @@ class MainActivity : ComponentActivity() {
     private fun showLearned() {
         val l = Shows.learned()
         AlertDialog.Builder(this).setTitle("What Radio DJ has learned")
-            .setMessage(if (l.isEmpty()) "Nothing yet. It learns from what you finish, what you skip in the first two minutes, and the topics you pick. It stays on this phone."
+            .setMessage(if (l.isEmpty()) "Nothing yet. It learns from what you finish, what you skip in the first two minutes, and the topics you pick. One or two listens barely count, and old ones fade. It stays on this phone."
                 else l.joinToString("\n") + "\n\nThis stays on this phone.")
             .setPositiveButton("OK", null)
             .setNeutralButton("Forget it all") { _, _ -> Shows.forget() }.show()
@@ -369,6 +371,8 @@ class MainActivity : ComponentActivity() {
         row2.addView(button("More like this") { Shows.moreLikeThis() }, third())
         row2.addView(button("Not for me") { Shows.notForMe() }, third())
         shControls.addView(row2)
+        shLearning = button("") { Shows.toggleLearning() }
+        shControls.addView(shLearning, wide)
         col.addView(shControls)
         col.addView(gap(6))
         col.addView(button("Browse all shows") { browse("") }, wide)
