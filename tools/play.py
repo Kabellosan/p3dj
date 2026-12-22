@@ -47,6 +47,17 @@ def call(method, path, body=None, data=None):
         raise PlayError(f"Google Play said {e.code}: {text} ({method} {path.split(PACKAGE)[1]})") from None
 
 
+def open_edit():
+    return f"{APP}/edits/" + call("POST", f"{APP}/edits", {})["id"]
+
+
+def discard(edit):
+    try:
+        call("DELETE", edit)
+    except PlayError:
+        pass   # it expires by itself
+
+
 def next_version(edit):
     used = [int(b["versionCode"]) for b in call("GET", f"{edit}/bundles").get("bundles", [])]
     for track in call("GET", f"{edit}/tracks").get("tracks", []):
@@ -57,12 +68,18 @@ def next_version(edit):
     return max(used) + 1
 
 
-def check(edit):
-    """Puts the current test release back as it is, inside an edit that is never committed."""
-    current = call("GET", f"{edit}/tracks/{TRACK}")
-    print("Internal testing now:", json.dumps(current))
+def check():
+    """Puts the current test release back as it is, inside edits that are never committed. A new edit
+    each time, in case Google settles what the robot may do when an edit is opened."""
     deadline = time.time() + 60 * float(os.environ.get("PLAY_WAIT_MINUTES", "0"))
-    while problems := try_all(edit, current):
+    while True:
+        edit = open_edit()
+        try:
+            problems = try_all(edit, call("GET", f"{edit}/tracks/{TRACK}"))
+        finally:
+            discard(edit)
+        if not problems:
+            return
         if time.time() > deadline:
             raise PlayError("; ".join(problems))
         print("Not allowed yet, trying again in a minute:", "; ".join(problems), flush=True)
@@ -70,6 +87,7 @@ def check(edit):
 
 
 def try_all(edit, current):
+    print("Internal testing now:", json.dumps(current))
     problems = []
     for name, args in {
         "read the app's details": ("GET", f"{edit}/details"),
@@ -111,14 +129,13 @@ def upload(edit, path, notes):
 
 def main():
     command = sys.argv[1]
-    edit_id = call("POST", f"{APP}/edits", {})["id"]
-    edit = f"{APP}/edits/{edit_id}"
+    if command == "check":
+        return check()
+    edit = open_edit()
     committed = False
     try:
         if command == "next":
             print(next_version(edit))
-        elif command == "check":
-            check(edit)
         elif command == "upload":
             version, status = upload(edit, sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "")
             committed = True
@@ -131,10 +148,7 @@ def main():
             sys.exit(__doc__)
     finally:
         if not committed:
-            try:
-                call("DELETE", edit)
-            except PlayError:
-                pass   # it expires by itself
+            discard(edit)
 
 
 if __name__ == "__main__":
