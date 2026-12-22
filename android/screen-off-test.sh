@@ -51,7 +51,16 @@ adb shell dumpsys activity services $PKG | grep -q "isForeground=true" || fail "
 echo "== No signal for 60 s, screen off"
 adb shell svc wifi disable; adb shell svc data disable; sleep 60
 adb shell svc wifi enable; adb shell svc data enable
-for _ in $(seq 60); do adb shell ping -c1 -W1 live-icy.dr.dk >/dev/null 2>&1 && break; sleep 1; done
+# The player buffers at most 50 s, so after these 80 s without a signal, P3 playing means that it is getting sound again.
+sleep 20
+# Now and then the emulator's own wifi doesn't rejoin. That says nothing about the app, so switch it off and on again.
+# Ping alone isn't enough: it can keep failing here while the app is online and playing.
+online() { for _ in $(seq 30); do playing && return 0; adb shell ping -c1 -W1 live-icy.dr.dk >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+rejoin() { online && return 0; echo "The emulator is still offline, trying: $1"; adb shell "$1"; online; }
+online || rejoin "cmd wifi start-scan; cmd wifi connect-network AndroidWifi open" ||
+  rejoin "svc wifi disable; sleep 3; svc wifi enable" ||
+  rejoin "dumpsys deviceidle unforce; cmd wifi start-scan" ||
+  { adb shell cmd wifi status; adb shell dumpsys connectivity | grep -E "NetworkAgentInfo|Active default" | head -5 | cut -c1-300; fail "the emulator itself didn't get back online"; }
 sleep 15; wait_playing 45 || fail "P3 didn't come back after losing the signal"
 echo "== Car buttons, screen off"
 adb shell cmd media_session dispatch previous; sleep 2

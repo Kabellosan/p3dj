@@ -44,6 +44,9 @@ screen off, and wakes the Spotify app in the background instead of opening it.
   Without the package entry Spotify refuses the background connection.
 - `.github/workflows/android.yml` builds it, runs the unit tests, and plays P3 on an emulator with the screen
   off (`android/screen-off-test.sh`). Spotify isn't on the emulator, so test that half on a phone.
+- The **Shows** tab plays about 45 DR podcasts from DR's open feeds (`Catalogue` in `ShowLogic.kt`). Browse them, ask by
+  mood or name, or take a suggestion. What it learns stays on the phone, and can be seen and cleared in the app. DR's
+  sound only plays in Denmark, so `android/shows-test.sh` uses a made-up podcast for the playing part.
 - Play takes a bundle signed with the upload key: set `P3DJ_KEYSTORE`, `P3DJ_KEYSTORE_PASSWORD` and a higher
   `VERSION_CODE` than the last upload, then `gradle -p android bundleRelease`. The key is not in this repo.
 

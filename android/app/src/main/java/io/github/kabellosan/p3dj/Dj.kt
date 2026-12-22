@@ -123,7 +123,7 @@ object Dj {
 
     // ---------- Called by the player ----------
     fun onPlaying(isPlaying: Boolean) {
-        if (Forfra.active) return
+        if (Forfra.active || Shows.active) return
         if (isPlaying && _state.value.mode == Mode.OFF) { _state.value = _state.value.copy(mode = Mode.P3); publish() }
         if (isPlaying) SpotifyRemote.hold(app)
     }
