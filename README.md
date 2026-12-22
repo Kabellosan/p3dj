@@ -54,3 +54,9 @@ Spotify keeps apps in "development mode" limited to people you add by hand:
 open your app on https://developer.spotify.com/dashboard → **User Management** → add the friend's
 name and the email they use for Spotify. Until you do, their login is refused. Friends need Premium
 too, since the app controls Spotify playback.
+
+## Android test versions
+
+A change under `android/` that lands on `main` is built, signed and sent to the internal testers on
+Google Play by itself (`.github/workflows/play.yml`, `tools/play.py`). `tools/play-setup.sh` is the
+one-time Google setup.
