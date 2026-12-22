@@ -8,7 +8,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "io.github.kabellosan.p3dj"
+        applicationId = "io.github.kabellosan.radiodj"   // fixed for good after the first Play upload; the code keeps its old package name
         minSdk = 26
         targetSdk = 36
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()

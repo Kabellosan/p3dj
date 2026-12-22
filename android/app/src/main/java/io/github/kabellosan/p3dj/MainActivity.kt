@@ -33,7 +33,7 @@ import kotlinx.coroutines.launch
 /** One screen: P3 status, a big Skip button, Spotify connection, music source and a log. */
 class MainActivity : ComponentActivity() {
     companion object {
-        /** P3 DJ is on the screen right now. */
+        /** Radio DJ is on the screen right now. */
         var visible = false
             private set
     }
@@ -291,7 +291,7 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(16), dp(28), dp(16), dp(28))
             isFocusableInTouchMode = true          // so the text boxes don't grab the focus (and the keyboard) at start
         }
-        col.addView(TextView(this).apply { text = "P3 DJ"; textSize = 28f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
+        col.addView(TextView(this).apply { text = "Radio DJ - Px"; textSize = 28f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
         col.addView(TextView(this).apply {
             text = "The P3 hosts, live. Bad song? Skip it and your Spotify takes over until the hosts are back. Works with the screen locked, and so do the car's buttons: next skips the song, back flips to your Spotify and back."
             setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f

@@ -35,7 +35,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * P3 DJ Forfra: this morning's show from the start, with your Spotify instead of the P3 songs you
+ * Radio DJ Forfra: this morning's show from the start, with your Spotify instead of the P3 songs you
  * don't like.
  *
  * DR's own P3 stream (HLS) keeps many hours of past audio in 6.83 s segments. A GitHub job finds
@@ -129,7 +129,7 @@ object Forfra {
             withContext(Dispatchers.IO) { f.writeText(sb.toString()) }
             baseT = segTime(first); playlistEnd = segTime(last + 1)
             p.setMediaItem(MediaItem.Builder().setMediaId("forfra").setUri(Uri.fromFile(f)).setMimeType(MimeTypes.APPLICATION_M3U8)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle("Go' morgen P3 from the start").setArtist("P3 DJ Forfra").build()).build(),
+                .setMediaMetadata(MediaMetadata.Builder().setTitle("Go' morgen P3 from the start").setArtist("Radio DJ Forfra").build()).build(),
                 ((t - baseT) * 1000).toLong())
             p.prepare()
         }
@@ -247,7 +247,7 @@ object Forfra {
     private fun endOf(s: FfSong) = (if (s.title == MANUAL) s.end else SongList.again(songs, s)?.end ?: s.end) ?: showTime()
     fun hearP3Song() { val s = _state.value.song ?: return; scope.launch { back(s.start, "Playing P3's song after all.") } }
 
-    /** Pause pressed on P3 DJ itself while your music plays: all quiet, and play brings the hosts. */
+    /** Pause pressed on Radio DJ itself while your music plays: all quiet, and play brings the hosts. */
     fun pausedByYou() {
         val s = _state.value.song ?: return
         if (_state.value.mode != Mode.SPOTIFY) return

@@ -2,7 +2,7 @@
 # Plays P3 on a connected emulator with the screen off. Usage: screen-off-test.sh app.apk
 # Spotify can't be installed on the emulator, so this covers the radio side only.
 set -uo pipefail
-APK=$1; PKG=io.github.kabellosan.p3dj
+APK=$1; PKG=io.github.kabellosan.radiodj
 mkdir -p out
 fail() { echo "FAIL: $1"; session | grep -E "state=|active=" | sed 's/^/STATE /'; adb shell ping -c1 -W2 live-icy.dr.dk 2>&1 | tail -2 | sed 's/^/PING /'
   adb logcat -d > out/logcat.txt; adb logcat -d -s P3DJ AndroidRuntime | tail -60; exit 1; }
@@ -33,7 +33,7 @@ adb shell "run-as $PKG sh -c 'mkdir -p shared_prefs && cat > shared_prefs/p3dj.x
 <?xml version="1.0" encoding="utf-8"?><map><string name="ffStartAt">$START</string></map>
 X
 adb logcat -c
-adb shell am start -W -n $PKG/.MainActivity || fail "launch"
+adb shell am start -W -n $PKG/io.github.kabellosan.p3dj.MainActivity || fail "launch"
 sleep 5; shot 1-start
 
 echo "== Live P3, screen off for 2 minutes"
@@ -53,10 +53,10 @@ for _ in $(seq 60); do adb shell ping -c1 -W1 live-icy.dr.dk >/dev/null 2>&1 && 
 sleep 15; wait_playing 45 || fail "P3 didn't come back after losing the signal"
 echo "== Car buttons, screen off"
 adb shell cmd media_session dispatch previous; sleep 2
-said "Connect Spotify first" || fail "the back button didn't reach P3 DJ"
+said "Connect Spotify first" || fail "the back button didn't reach Radio DJ"
 adb logcat -c
 adb shell cmd media_session dispatch next; sleep 2
-said "Connect Spotify first" || fail "the next button didn't reach P3 DJ"
+said "Connect Spotify first" || fail "the next button didn't reach Radio DJ"
 adb shell cmd media_session dispatch pause; sleep 3
 playing && fail "pause didn't pause"
 sleep 6

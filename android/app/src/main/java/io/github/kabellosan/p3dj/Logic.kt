@@ -5,7 +5,7 @@ import org.json.JSONObject
 import java.time.Instant
 import kotlin.math.abs
 
-// The parts of P3 DJ that are plain rules, kept free of Android so they can be unit tested.
+// The parts of Radio DJ that are plain rules, kept free of Android so they can be unit tested.
 
 /** Where your Spotify was: enough to pick the same song up again at the same spot. */
 data class SpotifyPoint(val uri: String, val context: String?, val ms: Long, val lenMs: Long, val name: String)

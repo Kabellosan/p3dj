@@ -64,7 +64,7 @@ class PlaybackService : MediaLibraryService() {
             .setMediaId("p3")
             .setUri(STREAM)
             .setMediaMetadata(
-                MediaMetadata.Builder().setTitle("P3 live").setArtist("P3 DJ")
+                MediaMetadata.Builder().setTitle("P3 live").setArtist("Radio DJ")
                     .setIsPlayable(true).setIsBrowsable(false)
                     .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION).build()
             ).build()
@@ -72,7 +72,7 @@ class PlaybackService : MediaLibraryService() {
         private val root: MediaItem = MediaItem.Builder()
             .setMediaId("root")
             .setMediaMetadata(
-                MediaMetadata.Builder().setTitle("P3 DJ").setIsPlayable(false).setIsBrowsable(true)
+                MediaMetadata.Builder().setTitle("Radio DJ").setIsPlayable(false).setIsBrowsable(true)
                     .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_RADIO_STATIONS).build()
             ).build()
     }

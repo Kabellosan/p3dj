@@ -24,7 +24,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * The P3 DJ brain, ported from the web app.
+ * The Radio DJ brain, ported from the web app.
  *
  * P3's stream says "/ Artist - Title" when a song starts and goes back to the show
  * description when the hosts return. On Skip we mute P3 (it keeps streaming, so the app
@@ -141,7 +141,7 @@ object Dj {
         publish()
     }
 
-    /** Pause pressed on P3 DJ itself while your music plays: everything goes quiet, play brings the hosts. */
+    /** Pause pressed on Radio DJ itself while your music plays: everything goes quiet, play brings the hosts. */
     fun pausedByYou() {
         if (_state.value.mode != Mode.SPOTIFY) return
         endSpotify(pause = true)
@@ -379,7 +379,7 @@ object Dj {
             try { val len = start(id); log("Woke Spotify on your phone."); return myPhone to len }
             catch (e: Exception) { if (!isDeviceError(e)) throw e }
         }
-        // Last resort, and Android only allows it while P3 DJ is on the screen.
+        // Last resort, and Android only allows it while Radio DJ is on the screen.
         if (MainActivity.visible) {
             log("Spotify is asleep, opening it…")
             app.packageManager.getLaunchIntentForPackage("com.spotify.music")?.let {

@@ -36,7 +36,7 @@ For personal listening only.
 
 ## Android app
 
-`android/` is the same thing as a real app (package `io.github.kabellosan.p3dj`). It keeps running with the
+`android/` is the same thing as a real app, called Radio DJ - Px (package `io.github.kabellosan.radiodj`). It keeps running with the
 screen off, and wakes the Spotify app in the background instead of opening it.
 
 - The Spotify dashboard needs the redirect URI `p3dj://callback`, and under Android packages the package name

@@ -19,7 +19,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
-/** Spotify Web API: login (PKCE, no secret) and the few calls P3 DJ needs. */
+/** Spotify Web API: login (PKCE, no secret) and the few calls Radio DJ needs. */
 object Spotify {
     const val CLIENT_ID = "ee30266f5e654b2a8f222e47efe0cff9"
     const val REDIRECT = "p3dj://callback"

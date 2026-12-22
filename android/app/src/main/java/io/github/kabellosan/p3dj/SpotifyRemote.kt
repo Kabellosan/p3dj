@@ -114,7 +114,7 @@ object SpotifyRemote {
     private fun explain(e: Throwable): String = when (e) {
         is CouldNotFindSpotifyApp -> "The Spotify app isn't installed"
         is NotLoggedInException -> "Log in to the Spotify app first"
-        is UserNotAuthorizedException -> "Spotify doesn't recognise P3 DJ yet (add its fingerprint in the Spotify dashboard, then reconnect)"
+        is UserNotAuthorizedException -> "Spotify doesn't recognise Radio DJ yet (add its fingerprint in the Spotify dashboard, then reconnect)"
         else -> "${e.javaClass.simpleName}: ${e.message?.take(120)}"
     }
 
