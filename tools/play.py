@@ -2,6 +2,7 @@
 """Sends the Android app to Google Play's internal testing track (used by .github/workflows/play.yml).
 
     play.py next                      prints the next free version number
+    play.py check                     tries every permission it can without changing anything on Play
     play.py upload FILE.aab [NOTES]   uploads the file and rolls it out to the internal testers
 
 Needs PLAY_TOKEN, an access token with the androidpublisher scope. Nothing changes on Play until the
@@ -42,7 +43,8 @@ def call(method, path, body=None, data=None):
             text = json.loads(text)["error"]["message"]
         except (ValueError, KeyError, TypeError):
             pass
-        raise PlayError(f"Google Play said {e.code}: {text}") from None
+        what = path.split("/edits", 1)[1].split("?")[0].split("/", 2)[-1] or "open an edit"
+        raise PlayError(f"Google Play said {e.code}: {text} ({method} {what})") from None
 
 
 def next_version(edit):
@@ -53,6 +55,25 @@ def next_version(edit):
     if not used:
         raise PlayError("found no earlier version of the app, so the next number can't be worked out")
     return max(used) + 1
+
+
+def check(edit):
+    """Puts the current test release back as it is, inside an edit that is never committed."""
+    current = call("GET", f"{edit}/tracks/{TRACK}")
+    print("Internal testing now:", json.dumps(current))
+    problems = []
+    for name, args in {
+        "read the app's details": ("GET", f"{edit}/details"),
+        "change the test track": ("PUT", f"{edit}/tracks/{TRACK}", current),
+        "check the change": ("POST", f"{edit}:validate"),
+    }.items():
+        try:
+            call(*args)
+            print("OK:", name)
+        except PlayError as e:
+            problems.append(f"can't {name}: {e}")
+    if problems:
+        raise PlayError("; ".join(problems))
 
 
 def upload(edit, path, notes):
@@ -88,6 +109,8 @@ def main():
     try:
         if command == "next":
             print(next_version(edit))
+        elif command == "check":
+            check(edit)
         elif command == "upload":
             version, status = upload(edit, sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "")
             committed = True

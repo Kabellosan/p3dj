@@ -88,6 +88,12 @@ jobs:
           echo "Next version: $version"
           echo "VERSION_CODE=$version" >> "$GITHUB_ENV"
 
+      - name: Check the permissions
+        if: steps.setup.outputs.ready == 'yes' && github.event_name == 'pull_request'
+        env:
+          PLAY_TOKEN: ${{ steps.google.outputs.access_token }}
+        run: python3 tools/play.py check
+
       - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1   # v4.4.4
         if: steps.setup.outputs.ready == 'yes' && github.event_name != 'pull_request'
         with:
