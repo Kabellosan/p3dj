@@ -19,12 +19,79 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.11.1"
-      - name: Build
+          gradle-version: "8.13"
+      - name: Test and build
         env:
           VERSION_CODE: ${{ github.run_number }}
-        run: gradle -p android assembleDebug --stacktrace
+        run: gradle -p android testDebugUnitTest assembleDebug assembleDebugAndroidTest bundleRelease --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: p3dj-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: car-test-apk
+          path: android/app/build/outputs/apk/androidTest/debug/*.apk
+      # For Google Play. Not signed here: Play only takes it once it's signed with the upload key.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p3dj-release-unsigned
+          path: android/app/build/outputs/bundle/release/*.aab
+
+  # Plays real P3 on an emulator with the screen off, and through a loss of signal.
+  screen-off:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: p3dj-debug-apk
+          path: apk
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash android/screen-off-test.sh apk/*.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screen-off-test
+          path: out
+
+  # The Shows tab: DR's real feeds, then playing, the car's lists and the car's voice search with a made-up podcast.
+  shows:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: p3dj-debug-apk
+          path: apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: car-test-apk
+          path: apk-test
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash android/shows-test.sh apk/*.apk apk-test/*.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shows-test
+          path: out

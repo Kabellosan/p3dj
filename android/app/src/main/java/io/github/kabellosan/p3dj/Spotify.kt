@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
@@ -17,12 +19,12 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
-/** Spotify Web API: login (PKCE, no secret) and the few calls P3 DJ needs. */
+/** Spotify Web API: login (PKCE, no secret) and the few calls Radio DJ needs. */
 object Spotify {
     const val CLIENT_ID = "ee30266f5e654b2a8f222e47efe0cff9"
     const val REDIRECT = "p3dj://callback"
     private const val SCOPES = "user-library-read playlist-read-private playlist-read-collaborative " +
-        "user-modify-playback-state user-read-playback-state"
+        "user-modify-playback-state user-read-playback-state app-remote-control"
 
     private val http = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
     private lateinit var prefs: SharedPreferences
@@ -79,13 +81,15 @@ object Spotify {
         }
     }
 
-    private suspend fun accessToken(): String {
+    // One refresh at a time: Spotify's refresh tokens work once, so two at the same time would log us out.
+    private val refreshing = Mutex()
+    private suspend fun accessToken(): String = refreshing.withLock {
         val expires = pref("expires")?.toLongOrNull() ?: 0
         if (System.currentTimeMillis() > expires) {
             val refresh = pref("refresh") ?: throw ApiError(401, "Not logged in to Spotify")
             token("grant_type" to "refresh_token", "refresh_token" to refresh)
         }
-        return pref("access")!!
+        pref("access") ?: throw ApiError(401, "Not logged in to Spotify")
     }
 
     // ---------- API ----------
@@ -103,6 +107,21 @@ object Spotify {
             if (!r.isSuccessful) throw ApiError(r.code, "Spotify ${r.code}: ${text.take(160)}")
             if (text.isBlank()) null else runCatching { JSONObject(text) }.getOrNull()
         }
+    }
+
+    /** Your playlists as name to link, for the picker. Spotify leaves out Blends and its own playlists. */
+    suspend fun playlists(): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        var next: String? = "/me/playlists?limit=50"
+        while (next != null && out.size < 500) {
+            val page = api("GET", next) ?: break
+            val items = page.optJSONArray("items") ?: JSONArray()
+            for (i in 0 until items.length()) items.optJSONObject(i)?.let {
+                out += it.optString("name") to "https://open.spotify.com/playlist/" + it.optString("id")
+            }
+            next = page.optString("next").takeIf { it.isNotBlank() && it != "null" }
+        }
+        return out
     }
 
     data class Device(val id: String, val name: String, val type: String, val active: Boolean)

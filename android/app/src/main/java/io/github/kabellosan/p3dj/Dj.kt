@@ -2,10 +2,15 @@ package io.github.kabellosan.p3dj
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,20 +24,25 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * The P3 DJ brain, ported from the web app.
+ * The Radio DJ brain, ported from the web app.
  *
  * P3's stream says "/ Artist - Title" when a song starts and goes back to the show
  * description when the hosts return. On Skip we mute P3 (it keeps streaming, so the app
  * stays alive and we stay at the live edge) and Spotify plays a song on this phone.
- * We come back when the song's real length has passed, when the show text returns after
- * most of the song, or when P3 starts the next song.
+ * The back button flips to your Spotify instead: it stays there, and picks up the same song at the
+ * same spot next time, until back is pressed again.
+ * We come back from a skip when the hosts are heard talking (HostsEar), or when P3 goes straight into
+ * the next song. Song lengths only decide when the ear isn't working, or when it has heard nobody for
+ * far longer than the song can last.
  */
 object Dj {
     private const val OUTRO_S = 14.0
     private const val UNKNOWN_SONG_S = 210.0
-    private const val MATCH_GAP_S = 20.0
+    private const val PICK_EXTRA_S = 25.0    // your song may run this much past P3's, so it's cut off by the hosts, not the other way round
+    private const val EAR_LIMIT_S = 120.0    // nobody heard this long after P3's song must have ended: come back anyway
+    private const val EAR_MIN_S = 300.0
+    private const val EAR_LIMIT_UNKNOWN_S = 480.0
     private const val MIN_HOLD_S = 30.0      // never bounce back to P3 sooner than this on its own
-    private const val ADOPT_WINDOW_S = 30.0
     private const val DJ_PLAYLIST = "37i9dQZF1EYkqdzj48dyYq"
 
     enum class Mode { OFF, P3, SPOTIFY }
@@ -44,6 +54,7 @@ object Dj {
     }
 
     data class State(val mode: Mode = Mode.OFF, val nowPlaying: String = "", val returnAtMs: Long = 0,
+                     val manual: Boolean = false,
                      val log: List<String> = emptyList())
 
     private val _state = MutableStateFlow(State())
@@ -57,7 +68,10 @@ object Dj {
     private var lastSongTitle: String? = null
     private var firstTitle = true
     private var returnJob: Job? = null
+    private var startJob: Job? = null
     private var skipStartedMs = 0L
+    private var resumePoint: SpotifyPoint? = null
+    private var cpu: PowerManager.WakeLock? = null
     private var pool: List<Spotify.Track> = emptyList()
     private var poolIdx = 0
     private val recent = ArrayDeque<String>()
@@ -68,10 +82,29 @@ object Dj {
         app = context.applicationContext
         Spotify.init(app)
         player = exo
+        cpu = (app.getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "p3dj:music").apply { setReferenceCounted(false) }
+    }
+
+    fun detach() { player = null; Forfra.detach() }
+
+    /** Keeps the timers running with the screen off while Spotify plays. (ExoPlayer does it while P3 plays.) */
+    internal fun keepCpuOn(on: Boolean) {
+        cpu?.let { if (on) it.acquire(4 * 3600_000L) else if (it.isHeld) it.release() }
+    }
+
+    /** Pauses Spotify both ways: directly on the phone (instant, works without signal) and through its servers. */
+    internal fun pauseSpotify() {
+        SpotifyRemote.pause()
+        scope.launch {
+            runCatching { Spotify.api("PUT", "/me/player/pause") }
+                .onFailure { if (!SpotifyRemote.connected) log("Couldn't pause Spotify: ${it.message}") }
+        }
     }
 
     fun log(msg: String) {
         val line = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date()) + "  " + msg
+        Log.i("P3DJ", msg)
         _state.value = _state.value.copy(log = (listOf(line) + _state.value.log).take(60))
     }
 
@@ -82,34 +115,53 @@ object Dj {
         val s = song
         _state.value = _state.value.copy(
             nowPlaying = when (_state.value.mode) {
-                Mode.SPOTIFY -> skipping?.let { "Skipping: ${it.label}" } ?: "Skipping"
+                Mode.SPOTIFY -> if (_state.value.manual) SpotifyWatch.last?.point?.name ?: "Your music"
+                    else skipping?.let { "Skipping: ${it.label}" } ?: "Skipping"
                 else -> if (s != null && songPlaying()) s.label else "P3 live"
             })
     }
 
     // ---------- Called by the player ----------
     fun onPlaying(isPlaying: Boolean) {
-        if (Forfra.active) return
+        if (Forfra.active || Shows.active) return
         if (isPlaying && _state.value.mode == Mode.OFF) { _state.value = _state.value.copy(mode = Mode.P3); publish() }
+        if (isPlaying) SpotifyRemote.hold(app)
     }
 
     /** Forfra is starting: leave live mode without touching the player. */
     fun stopLive() {
         if (_state.value.mode == Mode.OFF) return
-        returnJob?.cancel()
-        if (_state.value.mode == Mode.SPOTIFY) scope.launch { runCatching { Spotify.api("PUT", "/me/player/pause") } }
-        skipping = null
-        _state.value = _state.value.copy(mode = Mode.OFF, returnAtMs = 0)
+        endSpotify(pause = true)
+        _state.value = _state.value.copy(mode = Mode.OFF)
         publish()
     }
 
     fun onStopped() {
-        returnJob?.cancel()
-        if (_state.value.mode == Mode.SPOTIFY) scope.launch { runCatching { Spotify.api("PUT", "/me/player/pause") } }
+        endSpotify(pause = true)
         player?.volume = 1f
-        skipping = null
-        _state.value = _state.value.copy(mode = Mode.OFF, returnAtMs = 0)
+        _state.value = _state.value.copy(mode = Mode.OFF)
+        if (!Forfra.active) SpotifyRemote.release(app)
         publish()
+    }
+
+    /** Pause pressed on Radio DJ itself while your music plays: everything goes quiet, play brings the hosts. */
+    fun pausedByYou() {
+        if (_state.value.mode != Mode.SPOTIFY) return
+        endSpotify(pause = true)
+        player?.let { it.volume = 1f; it.setAudioAttributes(attrs, true) }
+        _state.value = _state.value.copy(mode = Mode.P3)
+        publish()
+    }
+
+    private fun endSpotify(pause: Boolean) {
+        returnJob?.cancel()
+        HostsEar.stop()
+        startJob?.cancel()
+        SpotifyWatch.stop()
+        keepCpuOn(false)
+        if (pause && _state.value.mode == Mode.SPOTIFY) pauseSpotify()
+        skipping = null
+        _state.value = _state.value.copy(returnAtMs = 0, manual = false)
     }
 
     fun onTitle(raw: String?) {
@@ -134,8 +186,9 @@ object Dj {
             }
         } else if (title.isNotEmpty()) {
             // Show text is back: usually the hosts, but only trust it late in the song.
+            // It has been seen coming back in the middle of a song, so the ear goes first.
             val sk = skipping
-            if (_state.value.mode == Mode.SPOTIFY && sk != null) {
+            if (_state.value.mode == Mode.SPOTIFY && !_state.value.manual && sk != null && !HostsEar.working) {
                 val played = (now() - sk.startMs) / 1000.0
                 val enough = sk.len?.let { played >= 0.6 * it } ?: (played >= 90)
                 if (enough && sinceSkipS() >= MIN_HOLD_S) back("P3's now-playing says the show is back, back to P3.")
@@ -148,14 +201,9 @@ object Dj {
 
     private fun onNewSong() {
         val s = song ?: return
-        if (_state.value.mode != Mode.SPOTIFY || skipping?.title == s.title) return
-        // P3's song info often lags a few seconds: a song announced just after the skip is
-        // the one you were actually skipping.
-        if (sinceSkipS() < ADOPT_WINDOW_S) {
+        if (_state.value.mode != Mode.SPOTIFY || _state.value.manual || skipping?.title == s.title) return
+        if (isLateTitle(sinceSkipS())) {
             skipping = s
-            val at = maxOf(s.endMs, skipStartedMs + (MIN_HOLD_S * 1000).toLong())
-            _state.value = _state.value.copy(returnAtMs = at)
-            scheduleReturn(at)
             log("P3's song info caught up: you're skipping ${s.artist} - ${s.track ?: ""}.")
             publish()
             return
@@ -170,60 +218,119 @@ object Dj {
         val p = player ?: return
         skipStartedMs = now()
         skipping = if (songPlaying()) song else null
-        var returnAt = maxOf(skipping?.endMs ?: (now() + (UNKNOWN_SONG_S * 1000).toLong()),
-            skipStartedMs + (MIN_HOLD_S * 1000).toLong())
-        if (skipping == null) log("Can't tell which song is on, so skipping for 3:30.")
-        else if (!skipping!!.startKnown) log("Started mid-song, so the return time is a guess.")
-        _state.value = _state.value.copy(mode = Mode.SPOTIFY, returnAtMs = returnAt)
+        _state.value = _state.value.copy(mode = Mode.SPOTIFY, manual = false, returnAtMs = 0)
         publish()
+        returnWhenHostsTalk()
+        toSpotify("Skip failed") {
+            var target = 0.0
+            val sk = skipping
+            if (sk?.len != null && sk.startKnown) {
+                target = (sk.startMs + sk.len * 1000 - now()) / 1000.0 + PICK_EXTRA_S
+                if (target < 70) target = 0.0
+            }
+            val (name, _) = startOnPhone(target)
+            log("Skipped → Spotify on $name, back when the hosts talk.")
+        }
+    }
+
+    /** The car's back button: P3 to your Spotify and back, as often as you like. */
+    fun flip() {
+        when (_state.value.mode) {
+            Mode.OFF -> return
+            Mode.SPOTIFY -> { back("Back button: P3 live. Your Spotify song waits where it was."); return }
+            Mode.P3 -> {}
+        }
+        if (!Spotify.loggedIn) { log("Connect Spotify first."); return }
+        val pt = resumePoint
+        skipping = null
+        _state.value = _state.value.copy(mode = Mode.SPOTIFY, manual = true, returnAtMs = 0)
+        publish()
+        toSpotify("Couldn't switch to Spotify") {
+            val (name, _) = if (pt == null) startOnPhone(0.0)
+                else startOnPhone({ id -> resumeSpotify(id, pt); null }, { pt.uri to null })
+            log(if (pt == null) "Back button: your Spotify on $name." else "Back button: your Spotify, picking up ${pt.name} on $name.")
+        }
+    }
+
+    /** Hands the sound to Spotify. P3 stays on quietly until your music starts, so there's no dead air. */
+    private fun toSpotify(failed: String, start: suspend () -> Unit) {
+        val p = player ?: return
+        keepCpuOn(true)
         // Keep P3 streaming silently and stop it from pausing when Spotify takes over the audio.
         p.setAudioAttributes(attrs, false)
-        p.volume = 0f
-        scope.launch {
+        p.volume = 0.25f
+        startJob?.cancel()
+        startJob = scope.launch {
             try {
-                var target = 0.0
-                val sk = skipping
-                if (sk?.len != null && sk.startKnown) {
-                    target = (sk.startMs + sk.len * 1000 - now()) / 1000.0 - MATCH_GAP_S
-                    if (target < 45) target = 0.0
-                }
-                val t0 = now()
-                val (name, len) = startOnPhone(target)
-                if (len != null) returnAt = t0 + ((len - 1) * 1000).toLong()
-                _state.value = _state.value.copy(returnAtMs = returnAt)
-                log("Skipped → Spotify on $name, back in ${(returnAt - now()) / 1000} s")
-                scheduleReturn(returnAt)
+                start()
+                p.volume = 0f
+                SpotifyWatch.start(
+                    onLook = { publish() },
+                    onBack = { back("Back button: P3 live. Your song waits where it was.", it) },
+                    onGivenUp = { log("Paused for 15 minutes, stopping."); p.playWhenReady = false; p.stop(); onStopped() },
+                )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                log(e.message ?: "Skip failed")
+                log(e.message ?: failed)
                 restoreP3()
             }
         }
     }
 
-    private fun scheduleReturn(atMs: Long) {
+    private fun returnWhenHostsTalk() {
+        val rule = HostsRule()
+        var why: String? = null
+        HostsEar.listen { talking -> if (rule.hear(talking) && why == null) why = "The hosts are talking, back to P3." }
         returnJob?.cancel()
         returnJob = scope.launch {
-            delay((atMs - now()).coerceAtLeast(0))
-            back("P3's song should be over, back to P3.")
+            var toldPaused = false
+            while (true) {
+                delay(250)
+                if (why == null && now() >= limitMs()) why = "P3's song should be over, back to P3."
+                // Only shown when it's a real countdown, not when we're waiting for the hosts.
+                val shown = if (HostsEar.working || sinceSkipS() < 5) 0 else limitMs()
+                if (shown != _state.value.returnAtMs) _state.value = _state.value.copy(returnAtMs = shown)
+                val reason = why ?: continue
+                if (!SpotifyWatch.paused) { back(reason); return@launch }
+                if (!toldPaused) log("Your music is paused, so P3 waits until you press play.")
+                toldPaused = true
+            }
         }
     }
 
-    fun back(reason: String) {
+    /** When to come back even if nobody was heard: late when the ear works, else when the song should end. */
+    private fun limitMs(): Long {
+        val s = skipping
+        val at = when {
+            !HostsEar.working -> s?.endMs ?: (skipStartedMs + (UNKNOWN_SONG_S * 1000).toLong())
+            // The title may be the previous song's, so never give up early on its length.
+            s?.len != null && s.startKnown -> maxOf(s.startMs + ((s.len + EAR_LIMIT_S) * 1000).toLong(), skipStartedMs + (EAR_MIN_S * 1000).toLong())
+            else -> skipStartedMs + (EAR_LIMIT_UNKNOWN_S * 1000).toLong()
+        }
+        return maxOf(at, skipStartedMs + (MIN_HOLD_S * 1000).toLong())
+    }
+
+    fun back(reason: String, point: SpotifyPoint? = null) {
         if (_state.value.mode != Mode.SPOTIFY) return
         log(reason)
-        returnJob?.cancel()
-        scope.launch { runCatching { Spotify.api("PUT", "/me/player/pause") }.onFailure { log("Couldn't pause Spotify: ${it.message}") } }
+        // Remember your song and the spot, so the back button can pick it up again.
+        val look = SpotifyWatch.last
+        (point ?: look?.point?.let { p -> p.copy(ms = if (look.playing) minOf(p.ms + now() - look.atMs, p.lenMs) else p.ms) })
+            ?.let { resumePoint = it }
+        pauseSpotify()
         restoreP3()
     }
 
     private fun restoreP3() {
-        skipping = null
+        endSpotify(pause = false)
         player?.let {
             it.volume = 1f
             it.setAudioAttributes(attrs, true)   // taking audio focus also pauses Spotify
-            if (!it.isPlaying) { it.prepare(); it.play() }
+            it.prepare()                         // does nothing unless the stream had stopped
+            it.play()
         }
-        _state.value = _state.value.copy(mode = Mode.P3, returnAtMs = 0)
+        _state.value = _state.value.copy(mode = Mode.P3)
         publish()
     }
 
@@ -233,32 +340,87 @@ object Dj {
     private fun playlistId(): String? =
         if (isDj()) null else Regex("playlist[/:]([A-Za-z0-9]+)").find(source())?.groupValues?.get(1)
 
+    /** This phone in Spotify's device list, not some other phone or computer. */
     private suspend fun phoneDevice(): Spotify.Device? {
-        val list = Spotify.devices()
-        val chosen = Spotify.pref("deviceName")
-        val dev = list.firstOrNull { chosen != null && it.name == chosen }
-            ?: list.firstOrNull { it.type == "Smartphone" && it.active }
-            ?: list.firstOrNull { it.type == "Smartphone" }
-        if (dev != null && dev.type == "Smartphone") { Spotify.setPref("phoneId", dev.id); Spotify.setPref("phoneName", dev.name) }
+        val phones = Spotify.devices().filter { it.type == "Smartphone" }
+        val myName = Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME)
+        val dev = phones.firstOrNull { it.name == myName }
+            ?: phones.firstOrNull { it.name.contains(Build.MODEL, true) }
+            ?: phones.firstOrNull { it.active }
+            ?: phones.firstOrNull()
+        if (dev != null) { Spotify.setPref("phoneId", dev.id); Spotify.setPref("phoneName", dev.name) }
         return dev
     }
 
-    internal suspend fun startOnPhone(target: Double): Pair<String, Double?> {
-        phoneDevice()?.let { return it.name to startMusic(it.id, target) }
+    internal suspend fun startOnPhone(target: Double): Pair<String, Double?> = startOnPhone({ startMusic(it, target) }) {
+        val list = playlistId()
+        if (target <= 0 && list != null) "spotify:playlist:$list" to null
+        else {
+            ensurePool()
+            val pick = if (target > 0) pickForLength(target) else null
+            (pick?.uri ?: nextUris(1).firstOrNull()) to pick?.seconds
+        }
+    }
+
+    /**
+     * Starts your music on this phone, waking Spotify first if it's asleep.
+     * [start] plays on a Spotify device, [direct] says what to play when only the direct line to the app works.
+     */
+    private suspend fun startOnPhone(
+        start: suspend (String) -> Double?, direct: suspend () -> Pair<String?, Double?>,
+    ): Pair<String, Double?> {
+        val myPhone = Spotify.pref("phoneName") ?: "your phone"
+        phoneDevice()?.let { dev ->
+            try { return dev.name to start(dev.id) }
+            catch (e: Exception) { if (!isDeviceError(e)) throw e }     // listed, but asleep after all
+        }
+        // Wake the Spotify app in the background. Works with the screen off.
+        val awake = SpotifyRemote.connect(app)
+        if (awake) {
+            repeat(8) {
+                val dev = runCatching { phoneDevice() }.getOrNull()
+                if (dev != null) {
+                    try { val len = start(dev.id); log("Woke Spotify in the background."); return dev.name to len }
+                    catch (e: Exception) { if (!isDeviceError(e)) throw e }
+                }
+                delay(700)
+            }
+            val (uri, len) = direct()
+            if (uri != null) { SpotifyRemote.play(uri); log("Started Spotify directly."); return myPhone to len }
+        }
         Spotify.pref("phoneId")?.let { id ->
-            try { val len = startMusic(id, target); log("Woke Spotify on your phone."); return (Spotify.pref("phoneName") ?: "your phone") to len }
-            catch (e: Exception) { log("Spotify on your phone is asleep, opening it…") }
+            try { val len = start(id); log("Woke Spotify on your phone."); return myPhone to len }
+            catch (e: Exception) { if (!isDeviceError(e)) throw e }
         }
-        app.packageManager.getLaunchIntentForPackage("com.spotify.music")?.let {
-            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { app.startActivity(it) }
+        // Last resort, and Android only allows it while Radio DJ is on the screen.
+        if (MainActivity.visible) {
+            log("Spotify is asleep, opening it…")
+            app.packageManager.getLaunchIntentForPackage("com.spotify.music")?.let {
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { app.startActivity(it) }
+            }
+            repeat(20) {
+                delay(1000)
+                val dev = runCatching { phoneDevice() }.getOrNull()
+                if (dev != null) return dev.name to start(dev.id)
+            }
         }
-        repeat(20) {
-            delay(1000)
-            val dev = runCatching { phoneDevice() }.getOrNull()
-            if (dev != null) return dev.name to startMusic(dev.id, target)
+        throw Exception("Couldn't wake Spotify (${SpotifyRemote.status.value}). Staying on P3.")
+    }
+
+    /** Carries on with the song you left, at the same spot. */
+    private suspend fun resumeSpotify(deviceId: String, pt: SpotifyPoint) {
+        val url = "/me/player/play?device_id=$deviceId"
+        if (pt.context != null && Regex("spotify:(playlist|album):.*").matches(pt.context)) {
+            try {
+                Spotify.api("PUT", url, org.json.JSONObject().put("context_uri", pt.context)
+                    .put("offset", org.json.JSONObject().put("uri", pt.uri)).put("position_ms", pt.ms))
+                return
+            } catch (e: Exception) { if (e is CancellationException || isDeviceError(e)) throw e }
         }
-        throw Exception("Spotify didn't show up on your phone. Open Spotify, play anything for a second, then skip again.")
+        runCatching { ensurePool() }
+        val uris = org.json.JSONArray(listOf(pt.uri) + nextUris(9).filter { it != pt.uri })
+        Spotify.api("PUT", url, org.json.JSONObject().put("uris", uris).put("position_ms", pt.ms))
     }
 
     private fun isDeviceError(e: Exception) = e is Spotify.ApiError && (e.code == 404 || e.message?.contains("device", true) == true)

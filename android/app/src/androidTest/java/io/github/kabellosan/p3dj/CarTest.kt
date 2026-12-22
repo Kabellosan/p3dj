@@ -1,0 +1,84 @@
+package io.github.kabellosan.p3dj
+
+import android.content.ComponentName
+import androidx.media3.common.MediaItem
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaBrowser
+import androidx.media3.session.SessionToken
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.google.common.util.concurrent.ListenableFuture
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.concurrent.TimeUnit
+
+/** Does what a car does: connects to the app, walks through its lists, plays and searches. Needs shows-test.sh's podcast server. */
+@RunWith(AndroidJUnit4::class)
+class CarTest {
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private lateinit var car: MediaBrowser
+
+    private fun <T> main(f: () -> T): T { var r: Result<T>? = null; inst.runOnMainSync { r = runCatching(f) }; return r!!.getOrThrow() }
+    private fun <T> ListenableFuture<T>.wait(): T = get(60, TimeUnit.SECONDS)
+    private fun until(what: String, seconds: Int = 40, ok: () -> Boolean) {
+        repeat(seconds * 4) { if (main(ok)) return; Thread.sleep(250) }
+        throw AssertionError("$what didn't happen. Now: " + main { "${car.currentMediaItem?.mediaId} playing=${car.isPlaying} state=${car.playbackState}" })
+    }
+    private fun list(id: String): List<MediaItem> {
+        val r = main { car.getChildren(id, 0, 100, null) }.wait()
+        assertEquals(id, LibraryResult.RESULT_SUCCESS, r.resultCode)
+        return r.value!!
+    }
+    private fun title(m: MediaItem) = m.mediaMetadata.title.toString()
+
+    @Before fun connect() {
+        val c = inst.targetContext
+        car = main { MediaBrowser.Builder(c, SessionToken(c, ComponentName(c, PlaybackService::class.java))).buildAsync() }.wait()
+    }
+    @After fun leave() = main { car.stop(); car.release() }
+
+    @Test fun listsForTheCarsScreen() {
+        assertEquals(listOf("Radio", "For you", "Moods", "Shows"), list("root").map(::title))
+        assertEquals(listOf("p3"), list("radio").map { it.mediaId })
+        assertTrue(list("foryou").size >= 4)
+        assertEquals("Dårlig stemning", title(list("mood:SATIRE").first()))
+        assertTrue(list("shows").size > 40)
+        val eps = list("feed:prompt")
+        assertEquals(3, eps.size)
+        assertTrue(eps.all { it.mediaMetadata.isPlayable == true })
+    }
+
+    @Test fun playsFromTheListAndCarriesOn() {
+        val e = list("feed:prompt")[1]
+        main { car.setMediaItem(MediaItem.Builder().setMediaId(e.mediaId).build()); car.prepare(); car.play() }
+        until("playing") { car.isPlaying && car.currentMediaItem?.mediaId == e.mediaId }
+        main { car.seekTo(200_000) }
+        until("the jump") { car.isPlaying && car.currentPosition >= 200_000 }
+        main { car.seekToPrevious() }
+        until("30 seconds back") { car.isPlaying && car.currentPosition in 165_000..185_000 }
+        main { car.pause() }; until("pause") { !car.isPlaying }
+        main { car.play() }; until("play again") { car.isPlaying && car.currentMediaItem?.mediaId == e.mediaId }
+        // The end of an episode brings another one.
+        main { car.seekTo(298_000) }
+        until("the next episode") { car.isPlaying && car.currentMediaItem?.mediaId.let { it != e.mediaId && it?.startsWith("show:") == true } }
+        val second = main { car.currentMediaItem!!.mediaId }
+        main { car.seekToNext() }
+        until("something else") { car.isPlaying && car.currentMediaItem?.mediaId.let { it != second && it?.startsWith("show:") == true } }
+        assertNotEquals(e.mediaId, main { car.currentMediaItem!!.mediaId })
+        // And back to the radio.
+        main { car.setMediaItem(MediaItem.Builder().setMediaId("p3").build()); car.prepare(); car.play() }
+        until("P3") { car.isPlaying && car.currentMediaItem?.mediaId == "p3" }
+        assertEquals(Dj.Mode.P3, main { Dj.state.value.mode })
+    }
+
+    @Test fun voiceSearchPassedOnByTheCar() {
+        val ask = MediaItem.Builder().setRequestMetadata(MediaItem.RequestMetadata.Builder().setSearchQuery("some fun satire").build()).build()
+        main { car.setMediaItem(ask); car.prepare(); car.play() }
+        until("satire") { car.isPlaying && car.currentMediaItem?.mediaId?.startsWith("show:daarlig-stemning") == true }
+    }
+}
