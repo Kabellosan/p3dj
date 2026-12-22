@@ -8,15 +8,18 @@ mkdir -p out
 shot() { adb exec-out screencap -p > "out/$1.png"; }
 log() { adb logcat -d -s P3DJ AndroidRuntime TestRunner; }
 fail() { echo "FAIL: $1"; shot failed; adb logcat -d > out/logcat.txt; log | tail -60; exit 1; }
+# Claude can read the job's log but not its files, so the pictures go in the log too.
+pictures() { for f in out/*.png; do echo "::group::picture $f"; base64 -w0 "$f"; echo; echo "::endgroup::"; done; }
+trap pictures EXIT
 said() { log | grep -q "$1"; }
 wait_said() { for _ in $(seq "$2"); do said "$1" && return 0; sleep 1; done; return 1; }
 playing() { adb shell dumpsys media_session | grep -A25 "$PKG" | grep -qE "state=(PLAYING|3)"; }
 find_text() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep "text=\"$1" | head -1; }
 tap() {
-  for i in $(seq 10); do
+  for i in $(seq 25); do
     xy=$(find_text "$1" | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | tr '][,' '   ' | awk '{print int(($1+$3)/2), int(($2+$4)/2)}')
     [ -n "$xy" ] && { adb shell input tap $xy; return 0; }
-    [ "$i" -gt 2 ] && adb shell input swipe 160 500 160 250 300
+    [ "$i" -gt 2 ] && adb shell input swipe 160 520 160 220 400
     sleep 1
   done
   fail "no '$1' on the screen"
@@ -44,7 +47,7 @@ tap "Dårlig stemning"; sleep 2; shot 3-show
 [ -n "$(find_text '← All shows')" ] || fail "didn't open the show"
 adb shell input keyevent BACK; sleep 1; adb shell input keyevent BACK; sleep 1
 tap "Type instead"; sleep 2
-adb shell input text "fun%ssatire"; sleep 1; shot 4-ask; tap "Find"
+adb shell input text "fun%ssatire"; sleep 1; shot 4-ask; tap "FIND"
 wait_said "You said: fun satire" 30 || fail "asking did nothing"
 wait_said "Dårlig stemning: " 40 || fail "satire didn't start"
 for _ in $(seq 30); do playing && break; said "only be played in Denmark" && break; sleep 1; done
@@ -52,7 +55,7 @@ if playing; then echo "DR's sound plays from here"; elif said "only be played in
 sleep 1; shot 5-answer
 
 echo "== Made-up podcast, screen off"
-python3 android/test-podcasts.py & SERVER=$!; trap 'kill $SERVER' EXIT
+python3 android/test-podcasts.py & SERVER=$!; trap 'kill $SERVER; pictures' EXIT
 prefs '<string name="tab">shows</string><string name="showsBase">http://10.0.2.2:8000/</string>'
 adb shell "run-as $PKG sh -c 'rm -f cache/feed*'"
 start; sleep 6
