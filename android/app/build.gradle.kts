@@ -48,6 +48,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation(files("libs/spotify-app-remote-release-0.8.0.aar"))   // github.com/spotify/android-sdk, Apache 2.0
     implementation("com.google.code.gson:gson:2.11.0")                    // used by it
+    implementation("com.google.ai.edge.litert:litert:1.4.1")              // runs the sound recogniser that hears the hosts
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")

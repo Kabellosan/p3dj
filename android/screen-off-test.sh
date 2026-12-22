@@ -44,6 +44,8 @@ adb shell input keyevent KEYCODE_SLEEP
 adb shell dumpsys deviceidle force-idle >/dev/null
 sleep 120
 playing || fail "P3 stopped with the screen off"
+said "Ear: talking" || fail "the app isn't listening for the hosts"
+adb logcat -d -s P3DJ | grep "Ear:" | tail -3
 adb shell dumpsys activity services $PKG | grep -q "isForeground=true" || fail "not a foreground service any more"
 
 echo "== No signal for 60 s, screen off"
