@@ -2,6 +2,8 @@ package io.github.kabellosan.p3dj
 
 import android.Manifest
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -346,6 +348,15 @@ class MainActivity : ComponentActivity() {
         col.addView(connect, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         wake = TextView(this).apply { setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f }
         col.addView(wake)
+        val sha = SpotifyRemote.fingerprint(this)
+        col.addView(TextView(this).apply {
+            text = "For the Spotify dashboard:\nApp ID: $packageName\nFingerprint (SHA-1): $sha"
+            setTextColor(Color.parseColor("#9A9A9A")); textSize = 13f; setTextIsSelectable(true)
+        })
+        col.addView(button("Copy the fingerprint") {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("SHA-1", sha))
+            Dj.log("Fingerprint copied.")
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         col.addView(button("Check that Spotify wakes up") {
             if (!Spotify.loggedIn) Dj.log("Connect Spotify first.") else lifecycleScope.launch { checkWake() }
         }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
@@ -370,7 +381,6 @@ class MainActivity : ComponentActivity() {
 
         return ScrollView(this).apply {
             setBackgroundColor(bg)
-            clipToPadding = false
             addView(col)
             // Android 15+ draws apps under the status and navigation bars, so make room for them.
             ViewCompat.setOnApplyWindowInsetsListener(this) { v, insets ->
