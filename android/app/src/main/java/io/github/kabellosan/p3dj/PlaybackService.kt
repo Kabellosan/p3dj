@@ -47,14 +47,14 @@ class PlaybackService : MediaLibraryService() {
             else super.getRetryDelayMsFor(info)
     }
 
-    private fun reconnect(exo: ExoPlayer) {
+    private fun reconnect(exo: ExoPlayer, afterMs: Long = 2000) {
         main.removeCallbacksAndMessages(null)
         main.postDelayed({
             if (exo.playWhenReady && (Forfra.active || Dj.state.value.mode != Dj.Mode.OFF)) {
-                if (!Forfra.active) exo.stop()
+                exo.stop()          // Forfra keeps its place in the show
                 exo.prepare()
             }
-        }, 2000)
+        }, afterMs)
     }
 
     companion object {
@@ -101,6 +101,9 @@ class PlaybackService : MediaLibraryService() {
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_IDLE && !exo.playWhenReady && !Forfra.active) Dj.onStopped()
+                if (state == Player.STATE_READY) main.removeCallbacksAndMessages(null)
+                // Still waiting for sound after 12 s: the connection is dead, open a new one.
+                if (state == Player.STATE_BUFFERING && exo.playWhenReady) reconnect(exo, 12_000)
                 // DR closed the live stream: connect again.
                 if (state == Player.STATE_ENDED && exo.playWhenReady && !Forfra.active) reconnect(exo)
             }

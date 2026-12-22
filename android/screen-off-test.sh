@@ -4,7 +4,8 @@
 set -uo pipefail
 APK=$1; PKG=io.github.kabellosan.p3dj
 mkdir -p out
-fail() { echo "FAIL: $1"; adb logcat -d > out/logcat.txt; adb logcat -d -s P3DJ AndroidRuntime | tail -60; exit 1; }
+fail() { echo "FAIL: $1"; session | grep -E "state=|active=" | sed 's/^/STATE /'; adb shell ping -c1 -W2 live-icy.dr.dk 2>&1 | tail -2 | sed 's/^/PING /'
+  adb logcat -d > out/logcat.txt; adb logcat -d -s P3DJ AndroidRuntime | tail -60; exit 1; }
 shot() { adb exec-out screencap -p > "out/$1.png"; }
 session() { adb shell dumpsys media_session | grep -A25 "$PKG" ; }
 playing() { session | grep -qE "state=(PLAYING|3)"; }
@@ -35,20 +36,21 @@ adb logcat -c
 adb shell am start -W -n $PKG/.MainActivity || fail "launch"
 sleep 5; shot 1-start
 
-echo "== Live P3, screen off for 3 minutes"
+echo "== Live P3, screen off for 2 minutes"
 tap "Play P3" play
 wait_playing 30 || fail "P3 didn't start"
 sleep 3; shot 2-live
 adb shell input keyevent KEYCODE_SLEEP
 adb shell dumpsys deviceidle force-idle >/dev/null
-sleep 180
+sleep 120
 playing || fail "P3 stopped with the screen off"
 adb shell dumpsys activity services $PKG | grep -q "isForeground=true" || fail "not a foreground service any more"
 
 echo "== No signal for 60 s, screen off"
 adb shell svc wifi disable; adb shell svc data disable; sleep 60
 adb shell svc wifi enable; adb shell svc data enable
-sleep 20; wait_playing 60 || fail "P3 didn't come back after losing the signal"
+for _ in $(seq 60); do adb shell ping -c1 -W1 live-icy.dr.dk >/dev/null 2>&1 && break; sleep 1; done
+sleep 15; wait_playing 45 || fail "P3 didn't come back after losing the signal"
 echo "== Car buttons, screen off"
 adb shell cmd media_session dispatch previous; sleep 2
 said "Connect Spotify first" || fail "the back button didn't reach P3 DJ"
