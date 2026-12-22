@@ -39,6 +39,12 @@ Open it on your Android phone in Chrome: **https://kabellosan.github.io/p3dj/**
 
 For personal listening only.
 
+## Android test versions
+
+A change under `android/` that lands on `main` is built, signed and sent to the internal testers on
+Google Play by itself (`.github/workflows/play.yml`, `tools/play.py`). `tools/play-setup.sh` is the
+one-time Google setup.
+
 ## Day-behind version
 
 `day-behind/` holds an earlier version that downloads yesterday's show, finds the songs with
