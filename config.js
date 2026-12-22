@@ -4,5 +4,25 @@ window.P3DJ_CONFIG = {
   // Shared Spotify app, so friends only need to tap "Connect Spotify". Not a secret.
   // Each friend must be added under User Management in the Spotify dashboard (see README).
   spotifyClientId: "ee30266f5e654b2a8f222e47efe0cff9",
-  streamUrl: "https://live-icy.dr.dk/A/A05H.mp3",
+  // DR's own stream address for each channel: https://live-icy.dr.dk/A/<code>.mp3 (from dr.dk/lyd).
+  // The Supabase function has the same list; add a channel in both places.
+  streamBase: "https://live-icy.dr.dk/A/",
+  channels: [
+    { id: "p3", name: "P3", code: "A05H" },
+    { id: "p1", name: "P1", code: "A03H" },
+    { id: "p2", name: "P2", code: "A04H" },
+    { id: "p4kbh", name: "P4 København", code: "A08H" },
+    { id: "p4sjaelland", name: "P4 Sjælland", code: "A11H" },
+    { id: "p4fyn", name: "P4 Fyn", code: "A07H" },
+    { id: "p4aarhus", name: "P4 Østjylland", code: "A14H" },
+    { id: "p4vest", name: "P4 Midt & Vest", code: "A09H" },
+    { id: "p4nord", name: "P4 Nordjylland", code: "A10H" },
+    { id: "p4trekanten", name: "P4 Trekanten", code: "A13H" },
+    { id: "p4syd", name: "P4 Syd", code: "A12H" },
+    { id: "p4esbjerg", name: "P4 Esbjerg", code: "A15H" },
+    { id: "p4bornholm", name: "P4 Bornholm", code: "A06H" },
+    { id: "p5", name: "P5", code: "A28H" },
+    { id: "p6", name: "P6 Beat", code: "A29H" },
+    { id: "p8", name: "P8 Jazz", code: "A22H" },
+  ],
 };

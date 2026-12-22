@@ -24,6 +24,11 @@ Open it on your Android phone in Chrome: **https://kabellosan.github.io/p3dj/**
   headphones or the lock screen.
 - **Back to P3 now** returns early. "Keep skipping if P3 plays two songs in a row" does what it says.
 
+- **Channel** (Live tab) picks another DR channel: P1, P2, P4 with its regions, P5, P6 Beat or P8 Jazz.
+- **Forfra** plays a P3 show from the start: this morning's, Friday's Lange Fredag, or any P3 show from
+  the past week. The morning show and Lange Fredag get their song times a few minutes behind live,
+  other shows whenever the song job next runs.
+
 ## How it works
 
 - Audio: P3's public live stream, played in Chrome.

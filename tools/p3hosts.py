@@ -1,4 +1,4 @@
-"""Find every song in a P3 morning show, and the moment the hosts are back, from the audio itself.
+"""Find every song in P3's shows, and the moment the hosts are back, from the audio itself.
 
 For P3 DJ Forfra. P3's song info lags the audio and doesn't say when the hosts start talking
 again. This script reads the show from DR's own stream (DR keeps about a week of it), runs the
@@ -7,15 +7,19 @@ free, open-source speech/music detector inaSpeechSegmenter on it, and writes whe
 "Hosts are back" = the first clear speech after a song, so a host talking over the end of a
 song counts as back (the detector calls that speech, even with music underneath).
 
-Writes songlog/YYYY-MM-DD-audio.json:
+Writes songlog/YYYY-MM-DD-audio.json (the weekday morning show) and YYYY-MM-DD-day-audio.json
+(the rest of the day, weekends included):
   {"version": 1, "until": "...Z", "done": bool, "made": "...Z",
    "songs": [{"start": "...Z", "end": "...Z" or null}, ...]}
 Times are DR-stream times (the clock Forfra plays on). "until" is how far the audio has been
-checked; a song still playing at that point has end null. While the show is on, the file is
-updated every few minutes, a few minutes behind live.
+checked; a song still playing at that point has end null. The morning show and Friday's Lange
+Fredag are followed live, a few minutes behind. The rest is caught up on whenever a run is awake.
+
+Also writes songlog/shows.json: P3's shows of the past week and tomorrow, from DR's public
+schedule page, so the app can offer them by name.
 
 Usage:
-  python tools/p3hosts.py              # auto: follow today's show live, and catch up on missed days
+  python tools/p3hosts.py              # auto: follow the live shows, and catch up on the past week
   python tools/p3hosts.py YYYY-MM-DD [HH:MM-HH:MM] [--out DIR] [--no-push]
 """
 from __future__ import annotations
@@ -36,7 +40,12 @@ from zoneinfo import ZoneInfo
 BASE = "https://drliveradio2.akamaized.net/hls/live/2118698/p3/"
 SEG = 1024 * 320 / 48000          # every DR segment is 6.8267 s
 CPH = ZoneInfo("Europe/Copenhagen")
-SHOW = ("05:55", "10:10")         # Copenhagen time
+SHOW = ("05:55", "10:10")         # weekday mornings, Copenhagen time
+DAY = ("10:05", "22:05")          # the rest of a weekday (starts early so a song across 10:10 is whole)
+WEEKEND = ("06:00", "22:05")
+FREDAG = ("15:55", "18:05")       # Lange Fredag, Fridays: followed live inside the DAY file
+SCHEDULE = "https://www.dr.dk/lyd/p3/"
+NOT_SHOWS = {"P3 Musik", "P3 Nyheder", "Nyhedsoverblik"}   # music only, or a few minutes of news
 CHUNK = 527                       # segments per detector run (~1 hour)
 OVERLAP_S = 60                    # each round re-checks this much before where the last one stopped
 ROUND_S = 150                     # while live: check new audio this often
@@ -44,7 +53,9 @@ LIVE_LAG_S = 25                   # DR's newest segments may not exist yet
 MIN_SONG_S = 60                   # shorter music is a jingle or a bed, not a song
 SPEECH_BLIP_S = 1.5               # shorter "speech" inside music is a sung line
 GAP_S = 3.0                       # silence/noise this short inside music is still the song
+BATCH_S = 2 * 3600                # when catching up: save after this much audio
 WAIT_MAX_S = 90 * 60              # GitHub jobs stop after 6 h; the show takes 4 h 15
+CATCH_UP_EVERY_S = 3600           # while waiting for the next live show
 RELAY_FROM_S = 14 * 3600          # a run this close to the next show keeps a chain of runs going until it
 RELAY_NAP_S = int(5.5 * 3600)     # each link runs at most this long in all (catching up counts)
 STARTED = time.time()
@@ -168,9 +179,15 @@ def push(path: Path, msg: str) -> None:
     print("Couldn't push, will try again next round.", file=sys.stderr)
 
 
-def run_day(day: dt.date, span: tuple[str, str], out_dir: Path, seg, live: bool, do_push: bool) -> None:
-    a, b = (dt.datetime.combine(day, dt.time.fromisoformat(x), CPH).timestamp() for x in span)
-    path = out_dir / f"{day.isoformat()}-audio.json"
+def at(day: dt.date, hhmm: str) -> float:
+    return dt.datetime.combine(day, dt.time.fromisoformat(hhmm), CPH).timestamp()
+
+
+def run_day(day: dt.date, span: tuple[str, str], out_dir: Path, seg, live: bool, do_push: bool,
+            name: str = "audio", live_to: float = 0, stop_at: float = float("inf")) -> None:
+    """Check one file's span. live: keep following until its end (or live_to). stop_at: leave the rest for later."""
+    a, b = at(day, span[0]), at(day, span[1])
+    path = out_dir / f"{day.isoformat()}-{name}.json"
     out_dir.mkdir(parents=True, exist_ok=True)
     stream = Stream()
     parts: list[tuple[str, float, float]] = []
@@ -181,14 +198,17 @@ def run_day(day: dt.date, span: tuple[str, str], out_dir: Path, seg, live: bool,
         if old.get("done"):
             print(f"{day}: already done."); return
         keep = [s for s in old["songs"] if s["end"]]
-        if keep:
-            done_to = ts(keep[-1]["end"]) + 1
-            parts = [("music", ts(s["start"]), ts(s["end"])) for s in keep]
-    print(f"{day}: {span[0]}-{span[1]}, from {hm(done_to)}{' (live)' if live else ''}", flush=True)
+        parts = [("music", ts(s["start"]), ts(s["end"])) for s in keep]
+        # A song may have begun just before the edge without counting yet, so step back 5 minutes.
+        still_on = [ts(s["start"]) - 5 for s in old["songs"] if not s["end"]]
+        done_to = max([a, min([ts(old["until"]) - 300] + still_on)] + [ts(s["end"]) + 1 for s in keep])
+    print(f"{day} {name}: {span[0]}-{span[1]}, from {hm(done_to)}{' (live)' if live else ''}", flush=True)
 
     while True:
         now = time.time()
-        upto = min(b, now - LIVE_LAG_S)
+        if now >= stop_at:
+            print("  Stopping here, the rest comes later."); return
+        upto = min(b, now - LIVE_LAG_S, done_to + BATCH_S)
         if upto - done_to > 20:
             cut = max(a, done_to - OVERLAP_S) if done_to > a else a
             new, x, y = stream.detect(cut, upto, seg)
@@ -207,9 +227,45 @@ def run_day(day: dt.date, span: tuple[str, str], out_dir: Path, seg, live: bool,
                 for s in songs:
                     print(f"  song {hm(ts(s['start']))} - {hm(ts(s['end'])) if s['end'] else '?'}")
                 return
-        if not live:
+            if done_to < (b - SEG if b < now - 60 else now - 600):
+                continue               # still catching up
+        if not live or (live_to and done_to >= live_to - SEG):
             return
         time.sleep(ROUND_S)
+
+
+def write_shows(out_dir: Path, do_push: bool) -> None:
+    """P3's shows from a week ago to tomorrow, from the data in DR's public schedule pages."""
+    path = out_dir / "shows.json"
+    today = dt.datetime.now(CPH).date()
+    shows: dict[str, dict] = {}
+    if path.exists():
+        shows = {s["start"]: s for s in json.loads(path.read_text())["shows"]}
+    for n in range(-6, 2):
+        day = today + dt.timedelta(n)
+        try:
+            page = get(SCHEDULE + day.isoformat(), tries=2).decode()
+            data = json.loads(re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', page, re.S).group(1))
+            items = data["props"]["pageProps"]["schedule"]["items"]
+            new = {}
+            for x in items:
+                title = ((x.get("series") or {}).get("title") or x["title"]).strip()
+                if title in NOT_SHOWS:
+                    continue
+                start, end = iso(ts(x["startTime"])), iso(ts(x["endTime"]))
+                new[start] = {"title": title, "episode": x["title"].strip(), "start": start, "end": end}
+        except Exception as e:
+            print(f"No schedule for {day} ({e!r}).", flush=True)
+            continue
+        lo, hi = at(day, "05:00"), at(day + dt.timedelta(1), "05:00")   # DR's radio day; the new page replaces it
+        shows = {k: v for k, v in shows.items() if not lo <= ts(k) < hi} | new
+    oldest = at(today - dt.timedelta(6), "00:00")
+    keep = [s for _, s in sorted(shows.items()) if ts(s["start"]) >= oldest]
+    if not keep or (path.exists() and json.loads(path.read_text())["shows"] == keep):
+        return
+    path.write_text(json.dumps({"version": 1, "made": iso(time.time()), "shows": keep}, ensure_ascii=False, indent=0))
+    if do_push:
+        push(path, f"P3's shows {today}")
 
 
 def main() -> None:
@@ -235,41 +291,75 @@ def main() -> None:
         return run_day(day, span, out_dir, seg(), live, do_push)
 
     # Auto. GitHub starts scheduled jobs here hours late, so runs come hourly and the script decides.
-    def pending(d: dt.date) -> bool:
-        p = out_dir / f"{d.isoformat()}-audio.json"
-        return not p.exists() or not json.loads(p.read_text()).get("done")
+    def saved(d: dt.date, name: str) -> dict:
+        p = out_dir / f"{d.isoformat()}-{name}.json"
+        return json.loads(p.read_text()) if p.exists() else {}
 
-    now = dt.datetime.now(CPH)
-    today = now.date()
-    show_end = lambda d: dt.datetime.combine(d, dt.time.fromisoformat(SHOW[1]), CPH)
-    # 1. Shows that are over and not done: the past 6 days (DR keeps about a week) and today.
-    for n in range(6, -1, -1):
-        d = today - dt.timedelta(n)
-        if d.weekday() < 5 and pending(d) and show_end(d) <= now:
-            try:
-                run_day(d, SHOW, out_dir, seg(), False, do_push)
-            except Exception as e:   # one bad day mustn't stop the live run for the next show
-                print(f"{d}: failed ({e}), will retry next run.", flush=True)
-    # 2. The next show (today's if it isn't over): follow it if it's on or close, else hand over.
-    day = today if now < show_end(today) else today + dt.timedelta(1)
-    while day.weekday() >= 5:
-        day += dt.timedelta(1)
-    if not pending(day):
-        print("Nothing more to do."); return
-    start = dt.datetime.combine(day, dt.time.fromisoformat(SHOW[0]), CPH)
-    end = dt.datetime.combine(day, dt.time.fromisoformat(SHOW[1]), CPH)
-    wait = (start - dt.datetime.now(CPH)).total_seconds()
-    if wait > WAIT_MAX_S:
+    def next_live() -> tuple[dt.date, tuple[str, str], str, float, float]:
+        """The live show that's on or comes next: (date, file span, file name, start, end)."""
+        day = dt.datetime.now(CPH).date()
+        while True:
+            options = [(SHOW, "audio", SHOW)] if day.weekday() < 5 else []
+            if day.weekday() == 4:
+                options.append((DAY, "day-audio", FREDAG))
+            for span, name, on in options:
+                start, end = at(day, on[0]), at(day, on[1])
+                old = saved(day, name)
+                if end > time.time() and not old.get("done") and (not old or ts(old["until"]) < end - 2 * SEG):
+                    return day, span, name, start, end
+            day += dt.timedelta(1)
+
+    def catch_up(stop_at: float) -> None:
+        """Check what's been on in the past week and isn't done, newest first (DR keeps about a week)."""
+        today = dt.datetime.now(CPH).date()
+        for n in range(7):
+            d = today - dt.timedelta(n)
+            files = [(SHOW, "audio"), (DAY, "day-audio")] if d.weekday() < 5 else [(WEEKEND, "day-audio")]
+            for span, name in files:
+                old = saved(d, name)
+                have = ts(old["until"]) if old else at(d, span[0])
+                over = at(d, span[1]) < time.time() - 60
+                if old.get("done") or (not over and time.time() - have < 600):
+                    continue
+                if time.time() >= stop_at:
+                    return
+                try:
+                    run_day(d, span, out_dir, seg(), False, do_push, name, stop_at=stop_at)
+                except Exception as e:   # one bad day mustn't stop the live run for the next show
+                    print(f"{d} {name}: failed ({e}), will retry next run.", flush=True)
+
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        write_shows(out_dir, do_push)
+    except Exception as e:
+        print(f"Couldn't update the list of shows: {e!r}", flush=True)
+
+    hand_over = STARTED + RELAY_NAP_S
+    while True:
+        day, span, name, start, end = next_live()
+        # Leave 10 minutes before a live show; a batch takes a few minutes.
+        catch_up(min(start - 600, hand_over))
+        wait = start - time.time()
+        if wait <= WAIT_MAX_S and (wait > 0 or end > time.time()):
+            break
         if wait > RELAY_FROM_S:
-            print(f"Next show ({day}) starts in {wait / 3600:.1f} h. A later run will pick it up."); return
-        nap = max(0, min(wait - WAIT_MAX_S, RELAY_NAP_S - (time.time() - STARTED)))
-        print(f"Next show ({day}) starts in {wait / 3600:.1f} h. Sleeping {nap / 3600:.1f} h, then handing over to a fresh run.", flush=True)
-        time.sleep(nap)
-        sys.exit(RELAY_EXIT)   # the workflow starts a new run (GitHub ends any job after 6 h)
+            print(f"Next live show ({day}) starts in {wait / 3600:.1f} h. A later run will pick it up."); return
+        left = min(wait - WAIT_MAX_S, hand_over - time.time())
+        if left <= 0:
+            print("Handing over to a fresh run.", flush=True)
+            sys.exit(RELAY_EXIT)   # the workflow starts a new run (GitHub ends any job after 6 h)
+        print(f"Next live show ({day}) starts in {wait / 3600:.1f} h. Sleeping up to an hour.", flush=True)
+        time.sleep(min(left + 1, CATCH_UP_EVERY_S))
+    if end - STARTED > 5.8 * 3600:   # this run is too old to see the show through
+        print("Handing over to a fresh run for the show.", flush=True)
+        sys.exit(RELAY_EXIT)
     if wait > 0:
         print(f"Waiting {wait / 60:.0f} min for the show.", flush=True)
         time.sleep(wait)
-    run_day(day, SHOW, out_dir, seg(), dt.datetime.now(CPH) < end, do_push)
+    run_day(day, span, out_dir, seg(), True, do_push, name, live_to=end)
+    # Friday: the morning show is over and Lange Fredag is still to come.
+    if next_live()[3] - time.time() < RELAY_FROM_S:
+        sys.exit(RELAY_EXIT)
     print("Nothing more to do.")
 
 
