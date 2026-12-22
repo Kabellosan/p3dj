@@ -2,6 +2,7 @@
 """Sends the Android app to Google Play's internal testing track (used by .github/workflows/play.yml).
 
     play.py next                      prints the next free version number
+    play.py check                     tries every permission it can without changing anything on Play
     play.py upload FILE.aab [NOTES]   uploads the file and rolls it out to the internal testers
 
 Needs PLAY_TOKEN, an access token with the androidpublisher scope. Nothing changes on Play until the
@@ -10,6 +11,7 @@ last step, the commit, so a run that fails halfway leaves the current test versi
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -42,7 +44,18 @@ def call(method, path, body=None, data=None):
             text = json.loads(text)["error"]["message"]
         except (ValueError, KeyError, TypeError):
             pass
-        raise PlayError(f"Google Play said {e.code}: {text}") from None
+        raise PlayError(f"Google Play said {e.code}: {text} ({method} {path.split(PACKAGE)[1]})") from None
+
+
+def open_edit():
+    return f"{APP}/edits/" + call("POST", f"{APP}/edits", {})["id"]
+
+
+def discard(edit):
+    try:
+        call("DELETE", edit)
+    except PlayError:
+        pass   # it expires by itself
 
 
 def next_version(edit):
@@ -53,6 +66,40 @@ def next_version(edit):
     if not used:
         raise PlayError("found no earlier version of the app, so the next number can't be worked out")
     return max(used) + 1
+
+
+def check():
+    """Puts the current test release back as it is, inside edits that are never committed. A new edit
+    each time, in case Google settles what the robot may do when an edit is opened."""
+    deadline = time.time() + 60 * float(os.environ.get("PLAY_WAIT_MINUTES", "0"))
+    while True:
+        edit = open_edit()
+        try:
+            problems = try_all(edit, call("GET", f"{edit}/tracks/{TRACK}"))
+        finally:
+            discard(edit)
+        if not problems:
+            return
+        if time.time() > deadline:
+            raise PlayError("; ".join(problems))
+        print("Not allowed yet, trying again in a minute:", "; ".join(problems), flush=True)
+        time.sleep(60)
+
+
+def try_all(edit, current):
+    print("Internal testing now:", json.dumps(current))
+    problems = []
+    for name, args in {
+        "read the app's details": ("GET", f"{edit}/details"),
+        "change the test track": ("PUT", f"{edit}/tracks/{TRACK}", current),
+        "check the change": ("POST", f"{edit}:validate"),
+    }.items():
+        try:
+            call(*args)
+            print("OK:", name)
+        except PlayError as e:
+            problems.append(f"can't {name}: {e}")
+    return problems
 
 
 def upload(edit, path, notes):
@@ -82,8 +129,9 @@ def upload(edit, path, notes):
 
 def main():
     command = sys.argv[1]
-    edit_id = call("POST", f"{APP}/edits", {})["id"]
-    edit = f"{APP}/edits/{edit_id}"
+    if command == "check":
+        return check()
+    edit = open_edit()
     committed = False
     try:
         if command == "next":
@@ -100,10 +148,7 @@ def main():
             sys.exit(__doc__)
     finally:
         if not committed:
-            try:
-                call("DELETE", edit)
-            except PlayError:
-                pass   # it expires by itself
+            discard(edit)
 
 
 if __name__ == "__main__":
