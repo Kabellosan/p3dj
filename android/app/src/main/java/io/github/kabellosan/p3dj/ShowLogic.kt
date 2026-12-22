@@ -115,6 +115,7 @@ object Feed {
  * - One or two listens barely count. A liking grows with evidence, towards a ceiling.
  * - Old listening fades: half of it is gone after 45 days.
  * - Skipping only counts against that one show, never against its topic, so no topic sinks out of sight.
+ * - A nay to a topic makes it rare, not gone.
  * - You can keep a listen out of it altogether.
  */
 class Taste(json: String? = null, private val clock: () -> Long = System::currentTimeMillis) {
@@ -123,7 +124,7 @@ class Taste(json: String? = null, private val clock: () -> Long = System::curren
 
     private val shows = mutableMapOf<String, Weight>()
     private val moods = mutableMapOf<String, Weight>()
-    private val picked = mutableSetOf<Mood>()                   // topics you chose yourself; these don't fade
+    private val said = mutableMapOf<Mood, Boolean>()            // your own yays and nays; these don't fade
     private val spots = mutableMapOf<String, Int>()             // unfinished episodes: seconds in
     private val done = LinkedHashSet<String>()                  // finished or turned down
     private val lately = ArrayDeque<String>()                   // the last few shows you played
@@ -137,7 +138,7 @@ class Taste(json: String? = null, private val clock: () -> Long = System::curren
             j.optJSONObject("spots")?.let { o -> o.keys().forEach { spots[it] = o.getInt(it) } }
             fun strings(name: String) = j.optJSONArray(name)?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty()
             done += strings("done"); lately += strings("lately")
-            picked += Mood.entries.filter { it.name in strings("picked") }
+            j.optJSONObject("said")?.let { o -> Mood.entries.forEach { if (o.has(it.name)) said[it] = o.getBoolean(it.name) } }
         }
     }
 
@@ -145,7 +146,7 @@ class Taste(json: String? = null, private val clock: () -> Long = System::curren
         fun out(w: Map<String, Weight>) = JSONObject().also { o -> w.forEach { (k, v) -> o.put(k, JSONArray().put(v.plus).put(v.minus).put(v.at)) } }
         return JSONObject().put("shows", out(shows)).put("moods", out(moods)).put("spots", JSONObject(spots as Map<*, *>))
             .put("done", JSONArray(done.toList().takeLast(3000))).put("lately", JSONArray(lately.toList()))
-            .put("picked", JSONArray(picked.map { it.name })).toString()
+            .put("said", JSONObject(said.mapKeys { it.key.name } as Map<*, *>)).toString()
     }
 
     private fun fade(w: Weight) = Math.pow(0.5, (clock() - w.at).coerceAtLeast(0) / HALF_LIFE_MS)
@@ -161,26 +162,29 @@ class Taste(json: String? = null, private val clock: () -> Long = System::curren
     fun spot(e: Episode) = spots[e.key] ?: 0
     fun started(e: Episode) = spot(e) > 60
     fun likesShow(show: Show): Double = liking(shows[show.slug])
-    /** Never below zero. */
-    fun likesMood(m: Mood): Double = liking(moods[m.name]) + if (m in picked) 0.5 else 0.0
+    /** Only below zero if you said nay. */
+    fun likesMood(m: Mood): Double = when (said[m]) { true -> 0.5; false -> -1.0; null -> 0.0 } + liking(moods[m.name])
     fun likes(show: Show): Double = 1.5 * likesShow(show) + 0.8 * show.moods.map(::likesMood).average()
     /** How often this topic was on lately, 0 to 5. */
     fun lately(m: Mood): Int = lately.count { Catalogue.bySlug[it]?.moods?.first() == m }
 
-    fun pickTopics(topics: Set<Mood>) { picked.clear(); picked += topics }
-    fun topics(): Set<Mood> = picked.toSet()
+    /** Your own yay (true), nay (false) or no opinion (null) on a topic. */
+    fun said(m: Mood): Boolean? = said[m]
+    fun say(m: Mood, yay: Boolean?) { if (yay == null) said -= m else said[m] = yay }
     fun more(show: Show) = learn(show, 2.0)
 
-    /** What it has worked out, in words, strongest first. */
-    fun summary(all: List<Show>): List<String> {
-        fun say(v: Double) = when { v >= 0.5 -> "a lot"; v > 0.25 -> "quite a bit"; v > 0 -> "a little"; else -> "less" }
-        val topics = Mood.entries.filter { it !in picked }.map { it.label to liking(moods[it.name]) }
-        val names = all.map { it.title to likesShow(it) }
-        return picked.map { "${it.label}: you picked this" } +
-            (topics + names).filter { Math.abs(it.second) > 0.02 }.sortedByDescending { it.second }.map { "${it.first}: ${say(it.second)}" }
+    /** One thing it has worked out by itself. */
+    data class Learned(val name: String, val amount: String, val mood: Mood? = null, val show: Show? = null)
+    /** What it has worked out, strongest first. */
+    fun learned(all: List<Show>): List<Learned> {
+        fun words(v: Double) = when { v >= 0.5 -> "a lot"; v > 0.25 -> "quite a bit"; v > 0 -> "a little"; else -> "less" }
+        val topics = Mood.entries.map { liking(moods[it.name]) to { v: Double -> Learned(it.label, words(v), mood = it) } }
+        val names = all.map { likesShow(it) to { v: Double -> Learned(it.title, words(v), show = it) } }
+        return (topics + names).filter { Math.abs(it.first) > 0.02 }.sortedByDescending { it.first }.map { (v, make) -> make(v) }
     }
+    fun forget(l: Learned) { l.mood?.let { moods -= it.name }; l.show?.let { x -> shows -= x.slug; lately.removeAll { it == x.slug } } }
     /** Forgets what you like. Keeps your place in episodes and which ones you've heard. */
-    fun forget() { shows.clear(); moods.clear(); picked.clear(); lately.clear() }
+    fun forget() { shows.clear(); moods.clear(); said.clear(); lately.clear() }
 
     private fun learn(show: Show, by: Double) {
         shows.getOrPut(show.slug, ::Weight).add(by.coerceAtLeast(0.0), (-by).coerceAtLeast(0.0))
@@ -273,10 +277,13 @@ object Picker {
         val out = mutableListOf<Pick>()
         while (out.size < count && left.isNotEmpty()) {
             val used = out.map { it.show.moods.first() }
-            val pool = left.filter { it.show.moods.first() !in used }.ifEmpty { left }
             val explore = out.size % 3 == 2
+            // A nay keeps a topic out, except that it gets a chance in the "something different" spot about one day in ten.
+            fun welcome(m: Mood) = taste.said(m) != false || (explore && Random(m.name.hashCode() * 31L + now / DAY).nextInt(10) == 0)
+            val pool = left.filter { it.show.moods.first() !in used && welcome(it.show.moods.first()) }
+                .ifEmpty { left.filter { welcome(it.show.moods.first()) } }.ifEmpty { left }
             val best = if (explore) pool.filter { taste.likesShow(it.show) > -0.2 && !(it.show.news && now - it.e.dateMs > 5 * DAY) }.ifEmpty { pool }
-                    .minBy { taste.likesMood(it.show.moods.first()) + (if (taste.tried(it.show)) 0.5 else 0.0) + 0.3 * it.luck }
+                    .minBy { taste.likesMood(it.show.moods.first()).coerceAtLeast(0.0) + (if (taste.tried(it.show)) 0.5 else 0.0) + 0.3 * it.luck }
                 else pool.maxBy { it.score }
             left -= best
             out += Pick(best.show, best.e, if (explore) "Something different: " + best.show.moods.first().label.lowercase() else why(best.show, best.e, taste, now))
@@ -287,7 +294,7 @@ object Picker {
     fun why(show: Show, e: Episode, taste: Taste, now: Long): String = when {
         taste.started(e) -> "Carry on where you left off"
         taste.likesShow(show) > 0.25 -> "You like ${show.title}"
-        show.moods.first() in taste.topics() -> "You picked " + show.moods.first().label.lowercase()
+        taste.said(show.moods.first()) == true -> "You said yay to " + show.moods.first().label.lowercase()
         now - e.dateMs < DAY -> "New today"
         !taste.tried(show) -> "New to you: " + show.moods.first().label.lowercase()
         else -> show.moods.first().label

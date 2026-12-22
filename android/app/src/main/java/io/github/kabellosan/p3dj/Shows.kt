@@ -85,16 +85,25 @@ object Shows {
     fun about(show: Show): String = abouts[show.slug].orEmpty()
     fun isDone(e: Episode) = taste.isDone(e)
     fun minutesIn(e: Episode): Int = if (taste.started(e)) taste.spot(e) / 60 else 0
-    fun topics() = taste.topics()
-    fun pickTopics(t: Set<Mood>) { taste.pickTopics(t); save(); refresh() }
+    fun said(m: Mood) = taste.said(m)
+    fun say(m: Mood, yay: Boolean?) { taste.say(m, yay); save(); refresh() }
     fun toggleLearning() {
         val on = !_state.value.learning
         _state.value = _state.value.copy(learning = on)
         Dj.log(if (on) "This listen counts again." else "This listen won't affect your suggestions.")
     }
-    fun learned() = taste.summary(Catalogue.shows)
+    fun learned() = taste.learned(Catalogue.shows)
+    fun forget(l: Taste.Learned) { taste.forget(l); save(); refresh() }
     fun forget() { taste.forget(); save(); refresh() }
     fun moreLikeThis() { val e = _state.value.episode ?: return; taste.more(showOf(e)); save(); Dj.log("More like ${showOf(e).title}."); refresh() }
+    /** The switch for all learning. Your yays and nays still count when it's off. */
+    var learnAtAll: Boolean
+        get() = prefs.getBoolean("learn", true)
+        set(v) = prefs.edit().putBoolean("learn", v).apply()
+    /** The yay-or-nay start has been shown. */
+    var greeted: Boolean
+        get() = prefs.getBoolean("greeted", false)
+        set(v) = prefs.edit().putBoolean("greeted", v).apply()
     private fun save() = prefs.edit().putString("taste", taste.toJson()).apply()
 
     // ---------- DR's feeds ----------
@@ -177,7 +186,7 @@ object Shows {
         left(movedOn = e != null)
         if (e == null) return
         lastPos = (startMs(e) / 1000).toInt(); heard = 0
-        _state.value = _state.value.copy(episode = e, options = emptyList(), learning = true)
+        _state.value = _state.value.copy(episode = e, options = emptyList(), learning = learnAtAll)
         Dj.log("${showOf(e).title}: ${e.title}")
         refresh()
         loop = scope.launch {

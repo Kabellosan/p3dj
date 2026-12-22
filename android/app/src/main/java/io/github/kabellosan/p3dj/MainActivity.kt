@@ -36,6 +36,8 @@ import kotlinx.coroutines.launch
 /** One screen: P3 status, a big Skip button, Spotify connection, music source and a log. */
 class MainActivity : ComponentActivity() {
     companion object {
+        private const val TASTE = "your-taste"
+
         /** Radio DJ is on the screen right now. */
         var visible = false
             private set
@@ -183,6 +185,7 @@ class MainActivity : ComponentActivity() {
     private fun tab(): String = Spotify.pref("tab") ?: "live"
     private fun showTab(t: String) {
         Spotify.setPref("tab", t)
+        if (t == "shows" && !Shows.greeted) { browse(TASTE); return }
         if (t != "shows" && Shows.active) Shows.stop()
         if (t == "forfra" && Dj.state.value.mode != Dj.Mode.OFF) controller?.stop()
         if (t == "live" && Forfra.active) Forfra.stop()
@@ -243,7 +246,7 @@ class MainActivity : ComponentActivity() {
         if (shListed == listed) return
         shListed = listed
         shList.removeAllViews()
-        browsing?.let { showBrowser(it); return }
+        browsing?.let { if (it == TASTE) showTaste() else showBrowser(it); return }
         if (st.options.isNotEmpty()) addPicks("You asked for", st.options, numbered = true)
         addPicks("Suggestions for you", st.picks)
     }
@@ -292,9 +295,10 @@ class MainActivity : ComponentActivity() {
 
     /** Where you are when browsing: null is the front page, "" the list of all shows, otherwise a show. */
     private var browsing: String? = null
-    private val upOne = object : OnBackPressedCallback(false) { override fun handleOnBackPressed() = browse(if (browsing.isNullOrEmpty()) null else "") }
+    private val upOne = object : OnBackPressedCallback(false) { override fun handleOnBackPressed() = browse(if (browsing.isNullOrEmpty() || browsing == TASTE) null else "") }
 
     private fun browse(where: String?) {
+        if (browsing == TASTE) Shows.greeted = true
         browsing = where
         upOne.isEnabled = where != null
         render()
@@ -329,22 +333,51 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun pickTopics() {
-        val on = Shows.topics().toMutableSet()
-        AlertDialog.Builder(this).setTitle("What do you like?")
-            .setMultiChoiceItems(Mood.entries.map { it.label }.toTypedArray(), Mood.entries.map { it in on }.toBooleanArray()) { _, i, yes ->
-                if (yes) on += Mood.entries[i] else on -= Mood.entries[i]
+    /** Your taste profile. The first time it's the start screen: yay, nay or leave it. */
+    private var advanced = false
+    private fun showTaste() {
+        val small = Color.parseColor("#9A9A9A")
+        fun note(t: String) = shList.addView(TextView(this).apply { text = t; textSize = 14f; setTextColor(small) })
+        val first = !Shows.greeted
+        fun done() { Shows.greeted = true; advanced = false; browse(null) }
+        shList.addView(gap(12))
+        if (!first) row("← Back to suggestions") { done() }
+        shList.addView(heading(if (first) "Yay or nay?" else "Your taste profile"))
+        note(if (first) "Tap what you like and what you don't, or leave it open. You can change it any time." else
+            "Yay means more often. Nay means rarely, not never. Every set of suggestions still covers different topics and has room for something outside your usual.")
+        for (m in Mood.entries) {
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            line.addView(TextView(this).apply { text = m.label; textSize = 16f; setTextColor(Color.WHITE) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            val both = mutableListOf<Button>()
+            fun paint() {
+                tint(both[0], if (Shows.said(m) == true) green else Color.parseColor("#333333"), if (Shows.said(m) == true) Color.BLACK else Color.WHITE)
+                tint(both[1], if (Shows.said(m) == false) red else Color.parseColor("#333333"), Color.WHITE)
+                both[0].isSelected = Shows.said(m) == true; both[1].isSelected = Shows.said(m) == false
             }
-            .setPositiveButton("Save") { _, _ -> Shows.pickTopics(on) }.setNegativeButton("Cancel", null).show()
-    }
+            for ((name, yay) in listOf("Yay" to true, "Nay" to false)) both += button(name) {
+                Shows.say(m, if (Shows.said(m) == yay) null else yay); paint()       // tapping again takes it back
+            }.apply { contentDescription = "$name: ${m.label}" }
+            paint()
+            both.forEach { line.addView(it, LinearLayout.LayoutParams(dp(76), WRAP_CONTENT).apply { leftMargin = dp(6) }) }
+            shList.addView(line, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+        }
+        if (first) { row("Done") { done() }; return }
 
-    private fun showLearned() {
+        fun again() { shListed = null; render() }
+        shList.addView(gap(10))
+        row(if (advanced) "Advanced ▴" else "Advanced ▾") { advanced = !advanced; again() }
+        if (!advanced) return
+        shList.addView(heading("What it has learned by itself"))
         val l = Shows.learned()
-        AlertDialog.Builder(this).setTitle("What Radio DJ has learned")
-            .setMessage(if (l.isEmpty()) "Nothing yet. It learns from what you finish, what you skip in the first two minutes, and the topics you pick. One or two listens barely count, and old ones fade. It stays on this phone."
-                else l.joinToString("\n") + "\n\nThis stays on this phone.")
-            .setPositiveButton("OK", null)
-            .setNeutralButton("Forget it all") { _, _ -> Shows.forget() }.show()
+        note(if (l.isEmpty()) "Nothing yet. It learns from what you finish and what you skip in the first two minutes. One or two listens barely count, and old ones fade."
+            else "Tap one to forget it. This only exists on this phone.")
+        for (x in l) row("${x.name}: ${x.amount}  ✕") { Shows.forget(x); again() }
+        shList.addView(gap(10))
+        row(if (Shows.learnAtAll) "Learning from what I play: on" else "Learning from what I play: off") { Shows.learnAtAll = !Shows.learnAtAll; again() }
+        row("Start over") {
+            AlertDialog.Builder(this).setTitle("Start over?").setMessage("This clears your yays, nays and everything it has learned. It keeps your place in episodes.")
+                .setPositiveButton("Start over") { _, _ -> Shows.forget(); again() }.setNegativeButton("Cancel", null).show()
+        }
     }
 
     private fun buildShows(col: LinearLayout) {
@@ -376,12 +409,11 @@ class MainActivity : ComponentActivity() {
         col.addView(shControls)
         col.addView(gap(6))
         col.addView(button("Browse all shows") { browse("") }, wide)
+        col.addView(button("Your taste profile") { browse(TASTE) }, wide)
         shList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(shList)
         col.addView(gap(10))
         col.addView(button("Type instead of talking") { typeInstead() }, wide)
-        col.addView(button("Pick topics you like") { pickTopics() }, wide)
-        col.addView(button("What it has learned about you") { showLearned() }, wide)
         shLanguage = button("") { Talk.language = if (Talk.language == "da-DK") "en-US" else "da-DK"; render() }
         col.addView(shLanguage, wide)
         col.addView(TextView(this).apply {

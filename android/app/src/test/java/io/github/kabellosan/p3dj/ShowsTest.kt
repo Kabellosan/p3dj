@@ -172,13 +172,27 @@ class ShowsTest {
         assertEquals(0.0, t.likesMood(Mood.CRIME), 0.0)
         assertEquals(0.0, t.likes(show("faengsel")), 0.0)
     }
+    @Test fun nayMeansRarelyNotNever() {
+        val t = Taste(clock = { now }); t.say(Mood.SPORT, false); t.say(Mood.CRIME, false)
+        assertEquals(false, Taste(t.toJson()) { now }.said(Mood.SPORT))
+        val leads = (0 until 300).map { d -> Picker.suggest(shows, feeds, t, now + d * day).map(::lead) }
+        for (m in listOf(Mood.SPORT, Mood.CRIME)) {
+            val days = leads.count { m in it }
+            assertTrue("$m on $days of 300 days", days in 1..45)
+        }
+        assertTrue("asking still finds it", find("true crime", t = t).isNotEmpty())
+    }
+    @Test fun nayToEverythingStillSuggests() {
+        val t = Taste(clock = { now }); Mood.entries.forEach { t.say(it, false) }
+        assertEquals(6, Picker.suggest(shows, feeds, t, now).size)
+    }
     @Test fun aListenCanBeLeftOut() {
         val t = Taste(clock = { now }); val e = feeds["kup"]!!
         t.left(show("kup"), e[0], 900, 900, true, count = false)
         t.finished(show("kup"), e[1], count = false)
         assertEquals(0.0, t.likes(show("kup")), 0.0)
         assertEquals(900, t.spot(e[0])); assertTrue(t.isDone(e[1]))
-        assertTrue(t.summary(shows).isEmpty())
+        assertTrue(t.learned(shows).isEmpty())
     }
     @Test fun oldNewsIsNotSuggested() {
         val old = mapOf("tiden" to listOf(ep("tiden", 1, daysOld = 60)), "kup" to listOf(ep("kup", 1, daysOld = 900)))
@@ -186,13 +200,16 @@ class ShowsTest {
     }
     @Test fun topicsYouPickCountAndCanBeForgotten() {
         val t = Taste(clock = { now })
-        t.pickTopics(setOf(Mood.RELIGION))
-        assertEquals(setOf(Mood.RELIGION), t.topics())
+        t.say(Mood.RELIGION, true)
+        assertEquals(true, Taste(t.toJson()) { now }.said(Mood.RELIGION))
         assertTrue(Picker.suggest(shows, feeds, t, now).take(2).any { lead(it) == Mood.RELIGION })
-        assertEquals(listOf("Faith and religion: you picked this"), t.summary(shows))
         t.finished(show("kup"), feeds["kup"]!![0])
+        val l = t.learned(shows)
+        assertEquals(setOf("KUP", "Crime and mystery", "Deep dives"), l.map { it.name }.toSet())
+        t.forget(l.first { it.name == "KUP" })
+        assertEquals(setOf("Crime and mystery", "Deep dives"), t.learned(shows).map { it.name }.toSet())
         t.forget()
-        assertTrue(t.summary(shows).isEmpty())
+        assertTrue(t.learned(shows).isEmpty())
         assertTrue("still knows what you've heard", t.isDone(feeds["kup"]!![0]))
     }
 

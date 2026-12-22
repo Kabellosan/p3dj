@@ -29,11 +29,16 @@ adb install -r "$APK" && adb install -r "$TESTS" || fail "install"
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS
 
 echo "== DR's real feeds"
-prefs '<string name="tab">shows</string>'
-start
+prefs ''
+adb logcat -c; adb shell am start -W -n $PKG/io.github.kabellosan.p3dj.MainActivity >/dev/null || fail "launch"; sleep 3
+tap "Shows"; sleep 2; shot 0-yay-or-nay
+[ -n "$(find_text 'Yay or nay')" ] || fail "no yay-or-nay start"
+tap "Yay"; tap "Done"
 for _ in $(seq 40); do [ -n "$(find_text 'Suggestions for you')" ] && break; sleep 1; done
 [ -n "$(find_text 'Suggestions for you')" ] || fail "no suggestions"
 shot 1-suggestions
+tap "Your taste profile"; sleep 2; shot 1b-taste
+adb shell input keyevent BACK; sleep 1
 tap "Browse all shows"; sleep 2; shot 2-browse
 tap "Dårlig stemning"; sleep 2; shot 3-show
 [ -n "$(find_text '← All shows')" ] || fail "didn't open the show"
