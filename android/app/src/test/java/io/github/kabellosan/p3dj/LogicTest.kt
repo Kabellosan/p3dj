@@ -61,6 +61,40 @@ class LogicTest {
         assertNull(SpotifyLook.from(null, 7))
     }
 
+    // ---------- Hearing the hosts ----------
+    private fun heardAt(vararg s: Float): Int { val r = HostsRule(); return s.indexOfFirst { r.hear(it) } }
+
+    @Test fun hostsAreBackAfterTwoTalkingSeconds() {
+        val song = FloatArray(60) { 0.02f }
+        assertEquals(-1, heardAt(*song))
+        assertEquals("one shout in a song doesn't count", -1, heardAt(*song, 0.9f, *song))
+        assertEquals(61, heardAt(*song, 0.9f, 0.8f, 0.9f))
+        assertEquals("a breath between words is fine", 62, heardAt(*song, 0.9f, 0.1f, 0.9f))
+    }
+
+    @Test fun talkOverTheStartOfTheSongDoesNotCount() {
+        val intro = FloatArray(10) { 0.9f }; val song = FloatArray(20) { 0.02f }
+        assertEquals(-1, heardAt(*intro, *song))
+        assertEquals(31, heardAt(*intro, *song, 0.9f, 0.9f))
+    }
+
+    @Test fun skippingTheLastSecondsOfASongStillComesBack() {
+        assertEquals("talking all along: back after 30 s", 29, heardAt(*FloatArray(60) { 0.9f }))
+    }
+
+    @Test fun aTitleSoonAfterTheSkipIsTheSkippedSong() {
+        assertTrue("Bublé, 31 s after the skip", isLateTitle(31.0))
+        assertFalse(isLateTitle(120.0))
+    }
+
+    @Test fun resamplesToSixteenKilohertz() {
+        for (rate in listOf(48_000, 44_100, 16_000)) {
+            val r = Resampler(rate); var n = 0; var sum = 0f
+            repeat(rate) { r.add(0.5f) { n++; sum += it } }
+            assertEquals(16_000, n); assertEquals(0.5f, sum / n, 0.001f)
+        }
+    }
+
     // ---------- Forfra's song list ----------
     private val icy = JSONArray("""[
         {"t":"2026-12-21T05:05:14Z","title":"/ Artist - One"},

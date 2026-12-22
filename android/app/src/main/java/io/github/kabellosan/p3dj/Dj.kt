@@ -31,15 +31,18 @@ import java.util.Locale
  * stays alive and we stay at the live edge) and Spotify plays a song on this phone.
  * The back button flips to your Spotify instead: it stays there, and picks up the same song at the
  * same spot next time, until back is pressed again.
- * We come back from a skip when the song's real length has passed, when the show text returns after
- * most of the song, or when P3 starts the next song.
+ * We come back from a skip when the hosts are heard talking (HostsEar), or when P3 goes straight into
+ * the next song. Song lengths only decide when the ear isn't working, or when it has heard nobody for
+ * far longer than the song can last.
  */
 object Dj {
     private const val OUTRO_S = 14.0
     private const val UNKNOWN_SONG_S = 210.0
-    private const val MATCH_GAP_S = 20.0
+    private const val PICK_EXTRA_S = 25.0    // your song may run this much past P3's, so it's cut off by the hosts, not the other way round
+    private const val EAR_LIMIT_S = 120.0    // nobody heard this long after P3's song must have ended: come back anyway
+    private const val EAR_MIN_S = 300.0
+    private const val EAR_LIMIT_UNKNOWN_S = 480.0
     private const val MIN_HOLD_S = 30.0      // never bounce back to P3 sooner than this on its own
-    private const val ADOPT_WINDOW_S = 30.0
     private const val DJ_PLAYLIST = "37i9dQZF1EYkqdzj48dyYq"
 
     enum class Mode { OFF, P3, SPOTIFY }
@@ -152,6 +155,7 @@ object Dj {
 
     private fun endSpotify(pause: Boolean) {
         returnJob?.cancel()
+        HostsEar.stop()
         startJob?.cancel()
         SpotifyWatch.stop()
         keepCpuOn(false)
@@ -182,8 +186,9 @@ object Dj {
             }
         } else if (title.isNotEmpty()) {
             // Show text is back: usually the hosts, but only trust it late in the song.
+            // It has been seen coming back in the middle of a song, so the ear goes first.
             val sk = skipping
-            if (_state.value.mode == Mode.SPOTIFY && !_state.value.manual && sk != null) {
+            if (_state.value.mode == Mode.SPOTIFY && !_state.value.manual && sk != null && !HostsEar.working) {
                 val played = (now() - sk.startMs) / 1000.0
                 val enough = sk.len?.let { played >= 0.6 * it } ?: (played >= 90)
                 if (enough && sinceSkipS() >= MIN_HOLD_S) back("P3's now-playing says the show is back, back to P3.")
@@ -197,13 +202,8 @@ object Dj {
     private fun onNewSong() {
         val s = song ?: return
         if (_state.value.mode != Mode.SPOTIFY || _state.value.manual || skipping?.title == s.title) return
-        // P3's song info often lags a few seconds: a song announced just after the skip is
-        // the one you were actually skipping.
-        if (sinceSkipS() < ADOPT_WINDOW_S) {
+        if (isLateTitle(sinceSkipS())) {
             skipping = s
-            val at = maxOf(s.endMs, skipStartedMs + (MIN_HOLD_S * 1000).toLong())
-            _state.value = _state.value.copy(returnAtMs = at)
-            scheduleReturn(at)
             log("P3's song info caught up: you're skipping ${s.artist} - ${s.track ?: ""}.")
             publish()
             return
@@ -218,26 +218,18 @@ object Dj {
         val p = player ?: return
         skipStartedMs = now()
         skipping = if (songPlaying()) song else null
-        var returnAt = maxOf(skipping?.endMs ?: (now() + (UNKNOWN_SONG_S * 1000).toLong()),
-            skipStartedMs + (MIN_HOLD_S * 1000).toLong())
-        if (skipping == null) log("Can't tell which song is on, so skipping for 3:30.")
-        else if (!skipping!!.startKnown) log("Started mid-song, so the return time is a guess.")
-        _state.value = _state.value.copy(mode = Mode.SPOTIFY, manual = false, returnAtMs = returnAt)
+        _state.value = _state.value.copy(mode = Mode.SPOTIFY, manual = false, returnAtMs = 0)
         publish()
+        returnWhenHostsTalk()
         toSpotify("Skip failed") {
             var target = 0.0
             val sk = skipping
             if (sk?.len != null && sk.startKnown) {
-                target = (sk.startMs + sk.len * 1000 - now()) / 1000.0 - MATCH_GAP_S
-                if (target < 45) target = 0.0
+                target = (sk.startMs + sk.len * 1000 - now()) / 1000.0 + PICK_EXTRA_S
+                if (target < 70) target = 0.0
             }
-            val (name, len) = startOnPhone(target)
-            // P3's song info may have caught up while Spotify was starting.
-            _state.value.returnAtMs.takeIf { it > 0 }?.let { returnAt = it }
-            if (len != null) returnAt = now() + ((len - 1) * 1000).toLong()
-            _state.value = _state.value.copy(returnAtMs = returnAt)
-            log("Skipped → Spotify on $name, back in ${(returnAt - now()) / 1000} s")
-            scheduleReturn(returnAt)
+            val (name, _) = startOnPhone(target)
+            log("Skipped → Spotify on $name, back when the hosts talk.")
         }
     }
 
@@ -286,16 +278,37 @@ object Dj {
         }
     }
 
-    private fun scheduleReturn(atMs: Long) {
+    private fun returnWhenHostsTalk() {
+        val rule = HostsRule()
+        var why: String? = null
+        HostsEar.listen { talking -> if (rule.hear(talking) && why == null) why = "The hosts are talking, back to P3." }
         returnJob?.cancel()
         returnJob = scope.launch {
-            delay((atMs - now()).coerceAtLeast(0))
-            if (SpotifyWatch.paused) {
-                log("Your music is paused, so P3 waits until you press play.")
-                while (SpotifyWatch.paused) delay(500)
+            var toldPaused = false
+            while (true) {
+                delay(250)
+                if (why == null && now() >= limitMs()) why = "P3's song should be over, back to P3."
+                // Only shown when it's a real countdown, not when we're waiting for the hosts.
+                val shown = if (HostsEar.working || sinceSkipS() < 5) 0 else limitMs()
+                if (shown != _state.value.returnAtMs) _state.value = _state.value.copy(returnAtMs = shown)
+                val reason = why ?: continue
+                if (!SpotifyWatch.paused) { back(reason); return@launch }
+                if (!toldPaused) log("Your music is paused, so P3 waits until you press play.")
+                toldPaused = true
             }
-            back("P3's song should be over, back to P3.")
         }
+    }
+
+    /** When to come back even if nobody was heard: late when the ear works, else when the song should end. */
+    private fun limitMs(): Long {
+        val s = skipping
+        val at = when {
+            !HostsEar.working -> s?.endMs ?: (skipStartedMs + (UNKNOWN_SONG_S * 1000).toLong())
+            // The title may be the previous song's, so never give up early on its length.
+            s?.len != null && s.startKnown -> maxOf(s.startMs + ((s.len + EAR_LIMIT_S) * 1000).toLong(), skipStartedMs + (EAR_MIN_S * 1000).toLong())
+            else -> skipStartedMs + (EAR_LIMIT_UNKNOWN_S * 1000).toLong()
+        }
+        return maxOf(at, skipStartedMs + (MIN_HOLD_S * 1000).toLong())
     }
 
     fun back(reason: String, point: SpotifyPoint? = null) {

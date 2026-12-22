@@ -169,7 +169,7 @@ class MainActivity : ComponentActivity() {
         when (st.mode) {
             Dj.Mode.OFF -> { skip.show("Play P3"); tint(skip, green, Color.BLACK) }
             Dj.Mode.P3 -> { skip.show("Skip song"); tint(skip, green, Color.BLACK) }
-            Dj.Mode.SPOTIFY -> if (st.manual) { skip.show("Back to P3"); tint(skip, red, Color.WHITE) } else {
+            Dj.Mode.SPOTIFY -> if (st.manual || st.returnAtMs == 0L) { skip.show("Back to P3"); tint(skip, red, Color.WHITE) } else {
                 val left = ((st.returnAtMs - android.os.SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(0)
                 skip.show("Back to P3 (%d:%02d)".format(left / 60, left % 60))
                 tint(skip, red, Color.WHITE)

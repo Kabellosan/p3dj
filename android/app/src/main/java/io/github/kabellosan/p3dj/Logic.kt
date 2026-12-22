@@ -61,6 +61,51 @@ class BackPressWatcher {
     }
 }
 
+/** Turns sound at any rate into 16 kHz by averaging, which is what the speech recogniser takes. */
+class Resampler(private val rate: Int) {
+    private var sum = 0f
+    private var n = 0
+    private var phase = 0
+
+    inline fun add(sample: Float, out: (Float) -> Unit) { val s = next(sample); if (!s.isNaN()) out(s) }
+
+    /** The next 16 kHz sample, or NaN when it isn't complete yet. */
+    fun next(sample: Float): Float {
+        sum += sample; n++; phase += 16_000
+        if (phase < rate) return Float.NaN
+        phase -= rate
+        return (sum / n).also { sum = 0f; n = 0 }
+    }
+}
+
+/**
+ * P3 announces songs late: 43 s after the song began on 2026-12-22, when a skip 12 s into Bublé took his
+ * title for the next song. So a song announced this soon after a skip is the one being skipped.
+ */
+fun isLateTitle(sinceSkipS: Double) = sinceSkipS < 75
+
+/**
+ * Decides when the hosts are back, from one "sounds like talking" score per second.
+ * First the song has to be heard (8 quiet seconds, or 30 s in all), so talk over the start of a song
+ * doesn't count. Then two talking seconds out of three mean the hosts are back.
+ * Replayed on three P3 morning shows: 1,008 skips, none back early, usually back within 3 s.
+ */
+class HostsRule {
+    private var seconds = 0
+    private var quiet = 0
+    private var armed = false
+    private val lastTalk = ArrayDeque<Boolean>()
+
+    fun hear(talking: Float): Boolean {
+        seconds++
+        quiet = if (talking < 0.2f) quiet + 1 else 0
+        if (quiet >= 8 || seconds >= 30) armed = true
+        lastTalk.addLast(talking > 0.5f)
+        if (lastTalk.size > 3) lastTalk.removeFirst()
+        return armed && lastTalk.count { it } >= 2
+    }
+}
+
 /** A P3 song in the Forfra show, in seconds of DR-stream time. No end yet = still playing. */
 data class FfSong(val title: String, val start: Double, val end: Double?) {
     val key: String get() = "$title@$start"
