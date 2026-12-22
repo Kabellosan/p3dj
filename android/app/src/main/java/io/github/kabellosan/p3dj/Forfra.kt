@@ -42,7 +42,7 @@ import java.util.concurrent.TimeUnit
  * the songs in the show's audio (songlog branch). We play the show from a chosen time. P3's songs
  * play too, until you press back (or the big button): then the show goes quiet, one of your songs
  * plays to the end, and the hosts return where P3's song ended. Back during your song brings the
- * hosts right away. With auto swap on, every P3 song is swapped by itself. The show keeps streaming muted underneath, which keeps the
+ * hosts right away. A song you've swapped before (Skips) is swapped by itself. With auto swap on, every P3 song is swapped by itself. The show keeps streaming muted underneath, which keeps the
  * app running with the screen locked.
  */
 object Forfra {
@@ -78,6 +78,7 @@ object Forfra {
     private var busy = false
     private var swapJob: Job? = null
     private var spotifyName: String? = null
+    private var skipTitle: String? = null       // the P3 song that this swap put on, or took from, your skip list
     private val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
 
     fun attach(context: Context, exo: ExoPlayer) { app = context.applicationContext; player = exo }
@@ -235,9 +236,10 @@ object Forfra {
         if (!Spotify.loggedIn) { Dj.log("Connect Spotify first."); return }
         val t = showTime()
         val s = songAt(t)
-        if (s?.end != null) { swap(s, t); return }
+        val title = s?.takeIf { it.sure && it.title != SongList.UNNAMED }?.title
+        if (s?.end != null) { swap(s, t, title); return }
         val next = songs.firstOrNull { it.start > t }
-        swap(FfSong(MANUAL, t, if (next != null) minOf(next.start, t + 240) else t + 210), t)
+        swap(FfSong(MANUAL, t, if (next != null) minOf(next.start, t + 240) else t + 210), t, title)
     }
     fun backToShow(why: String = "You went back to the show.") {
         val s = _state.value.song ?: return
@@ -245,7 +247,7 @@ object Forfra {
         scope.launch { back(to, why) }
     }
     private fun endOf(s: FfSong) = (if (s.title == MANUAL) s.end else SongList.again(songs, s)?.end ?: s.end) ?: showTime()
-    fun hearP3Song() { val s = _state.value.song ?: return; scope.launch { back(s.start, "Playing P3's song after all.") } }
+    fun hearP3Song() { val s = _state.value.song ?: return; skipTitle?.let(Skips::forget); scope.launch { back(s.start, "Playing P3's song after all.") } }
 
     /** Pause pressed on Radio DJ itself while your music plays: all quiet, and play brings the hosts. */
     fun pausedByYou() {
@@ -272,7 +274,12 @@ object Forfra {
             if (!p.playWhenReady) return
             val t = showTime()
             val s = songAt(t)
-            if (s != null && autoSwap() && s.key !in handled) { swap(s, t); return }
+            if (s != null && s.key !in handled) {
+                // P3's own song info is moved early, so on that wait for the song itself, not to cut off the hosts.
+                val begun = t >= s.start + if (fromAudio && s.start <= audioUntil) 0 else icyLead()
+                if (s.sure && begun && Skips.wants(s.title)) { Dj.log("You've skipped ${s.label} before."); swap(s, t, s.title); return }
+                if (autoSwap()) { swap(s, t, null); return }
+            }
             if (s?.key != onAir) { onAir = s?.key; if (s != null) Dj.log("${onAirText(s)}. Press back for your music instead.") }
             if (p.playbackState == Player.STATE_ENDED) playFrom(t)
             if (listMayGrow(t)) loadLog(false)
@@ -285,11 +292,13 @@ object Forfra {
         }
     }
 
-    private fun swap(s: FfSong, from: Double) {
+    /** [title] = the P3 song to put on your skip list, once your music is on. Null when you didn't choose, or it's unknown. */
+    private fun swap(s: FfSong, from: Double, title: String?) {
         handled += s.key
         val p = player ?: return
         busy = true
         spotifyName = null
+        skipTitle = title
         Dj.keepCpuOn(true)
         // Keep the show streaming silently (keeps the app alive) without fighting Spotify for audio.
         p.setAudioAttributes(attrs, false)
@@ -301,6 +310,7 @@ object Forfra {
                 val left = s.end?.let { it - maxOf(s.start, from) } ?: 0.0       // what's left of P3's song
                 val (name, len) = Dj.startOnPhone(if (fit() && left > 60) left else 0.0)
                 p.volume = 0f
+                title?.let(Skips::add)
                 if (len != null) _state.value = _state.value.copy(returnAt = now() + len - 1)
                 Dj.log(if (s.title == MANUAL) "Your Spotify on $name." else "Your Spotify on $name instead of ${s.label}.")
                 SpotifyWatch.start(

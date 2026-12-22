@@ -53,6 +53,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var playStop: Button
     private lateinit var nextSong: Button
     private lateinit var connect: Button
+    private lateinit var skipped: Button
+    private lateinit var skippedOn: android.widget.CheckBox
     private lateinit var music: EditText
     private lateinit var logView: TextView
     private lateinit var livePanel: LinearLayout
@@ -178,6 +180,9 @@ class MainActivity : ComponentActivity() {
         playStop.show(if (playing) "Stop" else "Play")
         nextSong.visibility = if (st.mode == Dj.Mode.SPOTIFY) View.VISIBLE else View.GONE
         connect.show(if (Spotify.loggedIn) "Spotify connected (tap to reconnect)" else "Connect Spotify")
+        skipped.show("Songs you've skipped: ${Skips.songs.size}")
+        val radio = if (tab() == "shows") View.GONE else View.VISIBLE
+        skipped.visibility = radio; skippedOn.visibility = radio
         wake.show("Waking Spotify in the background: ${SpotifyRemote.status.value}")
         logView.show(st.log.joinToString("\n"))
         renderForfra()
@@ -522,6 +527,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** The skip list. Tapping a song forgets it, so P3 may play it again. */
+    private fun showSkipped() {
+        val songs = Skips.songs
+        val box = AlertDialog.Builder(this).setNegativeButton("Close", null)
+        if (songs.isEmpty()) box.setTitle("Nothing skipped yet").setMessage("Skip a P3 song and it shows up here. The next time P3 plays it, it's skipped by itself.")
+        else box.setTitle("Tap a song to let P3 play it again").setItems(songs.map { it.label }.toTypedArray()) { _, i ->
+            Skips.forget(songs[i]); render()
+            if (Skips.songs.isNotEmpty()) showSkipped()
+        }
+        box.show()
+    }
+
     private fun buildUi(): View {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -586,6 +603,14 @@ class MainActivity : ComponentActivity() {
         }
         col.addView(gap(20))
 
+        skippedOn = android.widget.CheckBox(this).apply {
+            text = "Skip songs I've skipped before by itself"; setTextColor(Color.WHITE); isChecked = Skips.on
+            setOnCheckedChangeListener { _, on -> Skips.on = on }
+        }
+        col.addView(skippedOn)
+        skipped = button("") { showSkipped() }
+        col.addView(skipped, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        col.addView(gap(12))
         connect = button("Connect Spotify") { startActivity(Intent(Intent.ACTION_VIEW, Spotify.loginUri())) }
         col.addView(connect, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         wake = TextView(this).apply { setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f }

@@ -106,8 +106,100 @@ class HostsRule {
     }
 }
 
-/** A P3 song in the Forfra show, in seconds of DR-stream time. No end yet = still playing. */
-data class FfSong(val title: String, val start: Double, val end: Double?) {
+/**
+ * P3 songs you've skipped, newest first. P3 writes "/ Artist - Title", not always the same way twice, so
+ * songs are compared without capitals, punctuation and featured guests. A title without a song name isn't
+ * kept: that would skip everything by the artist.
+ */
+class SkipList(json: String?) {
+    data class Entry(val title: String) { val label: String get() = label(title) }
+
+    private val byKey = LinkedHashMap<String, Entry>()
+
+    init {
+        val saved = runCatching { JSONArray(json ?: "[]") }.getOrDefault(JSONArray())
+        for (i in 0 until saved.length()) add(saved.optString(i))
+    }
+
+    val songs: List<Entry> get() = byKey.values.reversed()
+
+    operator fun contains(title: String) = key(title)?.let { it in byKey } == true
+
+    /** Returns false if it was there already, or isn't a song. */
+    fun add(title: String): Boolean {
+        val k = key(title) ?: return false
+        if (k in byKey) return false
+        byKey[k] = Entry(title)
+        return true
+    }
+
+    fun remove(title: String): Boolean = key(title)?.let { byKey.remove(it) } != null
+
+    fun toJson(): String = JSONArray(byKey.values.map { it.title }).toString()
+
+    companion object {
+        private val guests = Regex("""\s*[(\[]\s*(feat|ft|featuring)\b[^)\]]*[)\]]|\s+(feat|ft|featuring)\b.*$""")
+
+        fun label(title: String) = title.trim().removePrefix("/").trim().replaceFirst(" - ", " · ")
+
+        fun key(title: String): String? {
+            val s = title.trim()
+            if (!s.startsWith("/")) return null
+            val parts = s.removePrefix("/").trim().split(" - ", limit = 2).map { plain(it) }
+            return if (parts.size == 2 && parts.none { it.isEmpty() }) parts.joinToString("|") else null
+        }
+
+        private fun plain(s: String) = s.lowercase().replace(guests, "").filter { it.isLetterOrDigit() }
+    }
+}
+
+/**
+ * Works out which song a live skip was about, and whether to remember it.
+ * P3's titles come late, so the song is only settled once a late title can't come any more. If you go
+ * back to P3 yourself before that, the skip was a mistake: nothing is remembered, and a song that was
+ * skipped by itself is forgotten.
+ */
+class SkipJudge {
+    private var title: String? = null
+    private var undecided = false
+
+    /** This skip came from the list, not from you. */
+    var again = false
+        private set
+
+    /** [title] is null when it isn't certain what P3 is playing. */
+    fun skipped(title: String?, again: Boolean) { this.title = title; this.again = again; undecided = !again }
+
+    /** P3's song info caught up: this is what you're skipping. */
+    fun lateTitle(title: String) { this.title = title }
+
+    /** The song to remember, once. [over] = the hosts are back, so no other title is coming. */
+    fun remember(sinceSkipS: Double, over: Boolean = false): String? {
+        if (!undecided || (!over && isLateTitle(sinceSkipS))) return null
+        undecided = false
+        return title
+    }
+
+    /** You went back to P3 yourself. Returns the song to forget, if it was skipped by itself just now. */
+    fun wentBack(sinceSkipS: Double): String? {
+        undecided = false
+        return if (again && isLateTitle(sinceSkipS)) title else null
+    }
+
+    fun reset() { title = null; undecided = false; again = false }
+}
+
+/** Hears when a song has really begun, so skipping it by itself never cuts off hosts who talk over its start. */
+class MusicRule {
+    private var quiet = 0
+    fun hear(talking: Float): Boolean { quiet = if (talking < 0.2f) quiet + 1 else 0; return quiet >= 3 }
+}
+
+/**
+ * A P3 song in the Forfra show, in seconds of DR-stream time. No end yet = still playing.
+ * [sure] = the title belongs to all of it, not to one of several songs P3 played in a row.
+ */
+data class FfSong(val title: String, val start: Double, val end: Double?, val sure: Boolean = true) {
     val key: String get() = "$title@$start"
     val label: String get() = title.removePrefix("/").trim().replace(" - ", " · ")
 }
@@ -152,8 +244,8 @@ object SongList {
             val x = arr.getJSONObject(i)
             val start = ts(x.getString("start"))
             val end = if (x.isNull("end")) null else ts(x.getString("end"))
-            val named = icy.firstOrNull { it.start + icyLead >= start - 30 && it.start + icyLead < (end ?: until) }
-            FfSong(named?.title ?: UNNAMED, start, end?.minus(lead))
+            val named = icy.filter { it.start + icyLead >= start - 30 && it.start + icyLead < (end ?: until) }
+            FfSong(named.firstOrNull()?.title ?: UNNAMED, start, end?.minus(lead), sure = named.distinctBy { it.title }.size == 1)
         }
         return FfList(songs + icy.filter { it.start > until }, true, until)
     }
