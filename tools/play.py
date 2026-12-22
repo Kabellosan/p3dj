@@ -11,6 +11,7 @@ last step, the commit, so a run that fails halfway leaves the current test versi
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -60,6 +61,15 @@ def check(edit):
     """Puts the current test release back as it is, inside an edit that is never committed."""
     current = call("GET", f"{edit}/tracks/{TRACK}")
     print("Internal testing now:", json.dumps(current))
+    deadline = time.time() + 60 * float(os.environ.get("PLAY_WAIT_MINUTES", "0"))
+    while problems := try_all(edit, current):
+        if time.time() > deadline:
+            raise PlayError("; ".join(problems))
+        print("Not allowed yet, trying again in a minute:", "; ".join(problems), flush=True)
+        time.sleep(60)
+
+
+def try_all(edit, current):
     problems = []
     for name, args in {
         "read the app's details": ("GET", f"{edit}/details"),
@@ -71,8 +81,7 @@ def check(edit):
             print("OK:", name)
         except PlayError as e:
             problems.append(f"can't {name}: {e}")
-    if problems:
-        raise PlayError("; ".join(problems))
+    return problems
 
 
 def upload(edit, path, notes):
