@@ -49,7 +49,10 @@ adb shell dumpsys activity services $PKG | grep -q "isForeground=true" || fail "
 echo "== No signal for 60 s, screen off"
 adb shell svc wifi disable; adb shell svc data disable; sleep 60
 adb shell svc wifi enable; adb shell svc data enable
-for _ in $(seq 60); do adb shell ping -c1 -W1 live-icy.dr.dk >/dev/null 2>&1 && break; sleep 1; done
+# Now and then the emulator's own wifi doesn't rejoin. That says nothing about the app, so switch it off and on again.
+online() { for _ in $(seq 30); do adb shell ping -c1 -W1 live-icy.dr.dk >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+online || { adb shell svc wifi disable; sleep 3; adb shell svc wifi enable; online; } ||
+  { adb shell cmd connectivity airplane-mode enable; sleep 3; adb shell cmd connectivity airplane-mode disable; online; } || fail "the emulator itself didn't get back online"
 sleep 15; wait_playing 45 || fail "P3 didn't come back after losing the signal"
 echo "== Car buttons, screen off"
 adb shell cmd media_session dispatch previous; sleep 2
