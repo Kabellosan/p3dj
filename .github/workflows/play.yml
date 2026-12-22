@@ -23,7 +23,7 @@ concurrency: play        # one at a time, so two runs can't pick the same versio
 
 env:
   GOOGLE_PROJECT: radio-dj-px-7k3q
-  GOOGLE_PROJECT_NUMBER: ""   # printed by tools/play-setup.sh
+  GOOGLE_PROJECT_NUMBER: "940820107293"   # printed by tools/play-setup.sh
 
 jobs:
   release:
