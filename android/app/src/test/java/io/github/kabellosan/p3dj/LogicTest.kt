@@ -95,6 +95,73 @@ class LogicTest {
         }
     }
 
+    // ---------- Songs you've skipped before ----------
+    @Test fun aSkippedSongIsKnownNextTimeHoweverP3WritesIt() {
+        val l = SkipList(null)
+        assertTrue(l.add("/ Michael Bublé - It's Beginning To Look A Lot Like Christmas"))
+        assertFalse("already there", l.add("/ MICHAEL BUBLÉ - Its beginning to look a lot like Christmas "))
+        assertTrue(l.add("/ Tobias Rahim feat. Andreas Odbjerg - Stor Mand"))
+        assertTrue("/ Tobias Rahim - Stor mand (feat. Andreas Odbjerg)" in l)
+        assertFalse("another song by the same artist", "/ Michael Bublé - Haven't Met You Yet" in l)
+        assertFalse("a remix is another song", "/ Tobias Rahim - Stor mand (Remix)" in l)
+        assertFalse("an artist with ft in the name", "/ Tobias - Stor Mand" in l)
+        assertEquals("newest first", "Tobias Rahim feat. Andreas Odbjerg · Stor Mand", l.songs[0].label)
+    }
+
+    @Test fun onlyRealSongsAreRemembered() {
+        val l = SkipList(null)
+        for (t in listOf("Go' morgen P3 - med værterne", "/ Michael Bublé", "/ ", "", SongList.UNNAMED, "/ ??? - ???")) assertFalse(t, l.add(t))
+        assertTrue(l.songs.isEmpty())
+    }
+
+    @Test fun theSkipListSurvivesARestartAndCanForget() {
+        val a = SkipList(null)
+        a.add("/ A - Æøå \"live\""); a.add("/ B - Two")
+        val b = SkipList(a.toJson())
+        assertEquals(a.songs, b.songs)
+        assertTrue(b.remove("/ b - two")); assertFalse(b.remove("/ b - two"))
+        assertEquals(1, SkipList(b.toJson()).songs.size)
+        assertTrue("a broken list starts over", SkipList("{oops").songs.isEmpty())
+    }
+
+    @Test fun aSkipIsRememberedOnceTheTitleIsCertain() {
+        val j = SkipJudge()
+        j.skipped("/ Old - Song", again = false)
+        assertNull("a late title may still come", j.remember(20.0))
+        j.lateTitle("/ New - Song")
+        assertNull(j.remember(74.0))
+        assertEquals("/ New - Song", j.remember(75.0))
+        assertNull("only once", j.remember(76.0))
+        j.skipped("/ Short - Song", again = false)
+        assertEquals("the hosts are back", "/ Short - Song", j.remember(20.0, over = true))
+        j.skipped(null, again = false)
+        assertNull("P3 never said what it was", j.remember(100.0))
+    }
+
+    @Test fun goingBackSoonTakesTheSkipBack() {
+        val j = SkipJudge()
+        j.skipped("/ A - One", again = false)
+        assertNull("it was never on the list", j.wentBack(10.0))
+        assertNull(j.remember(80.0, over = true))
+        j.skipped("/ A - Two", again = true)
+        assertNull("already on the list", j.remember(80.0))
+        assertEquals("/ A - Two", j.wentBack(20.0))
+        assertNull("much later you just want the radio", j.wentBack(100.0))
+    }
+
+    @Test fun waitsForTheHostsToStopTalkingOverTheStart() {
+        val r = MusicRule()
+        assertEquals(6, listOf(0.9f, 0.1f, 0.1f, 0.8f, 0.1f, 0.1f, 0.1f).indexOfFirst { r.hear(it) })
+    }
+
+    @Test fun severalSongsInARowHaveNoCertainTitle() {
+        val two = JSONArray("""[{"t":"2026-12-21T05:05:14Z","title":"/ Artist - One"},{"t":"2026-12-21T05:06:30Z","title":"/ Artist - Two"},
+            {"t":"2026-12-21T05:08:10Z","title":"Go' morgen P3"}]""")
+        val l = SongList.fromAudio(audio(true, "\"2026-12-21T05:07:49.280Z\""), SongList.fromIcy(two, 15), 15, 1)
+        assertFalse(l.songs[1].sure)
+        assertTrue(SongList.fromAudio(audio(true, "\"2026-12-21T05:07:49.280Z\""), SongList.fromIcy(icy, 15), 15, 1).songs[1].sure)
+    }
+
     // ---------- Forfra's song list ----------
     private val icy = JSONArray("""[
         {"t":"2026-12-21T05:05:14Z","title":"/ Artist - One"},

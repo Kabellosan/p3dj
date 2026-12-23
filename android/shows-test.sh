@@ -73,7 +73,19 @@ adb shell dumpsys deviceidle unforce >/dev/null; adb shell input keyevent KEYCOD
 echo "== As the car sees it"
 adb shell am force-stop $PKG
 adb shell am instrument -w $PKG.test/androidx.test.runner.AndroidJUnitRunner | tee out/car.txt
-grep -q "^OK (3 tests)" out/car.txt || fail "the car test"
+grep -q "^OK (4 tests)" out/car.txt || fail "the car test"
+said "FATAL EXCEPTION" && fail "crashed"
+
+echo "== The list of skipped songs"
+adb shell am force-stop $PKG
+prefs '<string name="tab">live</string><string name="skipList">[&quot;/ Artist One - First Song&quot;,&quot;/ Artist Two - Second Song&quot;]</string>'
+start; sleep 3
+tap "Songs you've skipped: 2"; sleep 2; shot 7-skipped
+tap "Artist Two"; wait_said "Forgotten: Artist Two" 5 || fail "tapping a skipped song didn't forget it"
+sleep 1; shot 8-forgotten
+[ -n "$(find_text 'Artist One')" ] || fail "the other skipped song is gone too"
+adb shell input keyevent BACK; sleep 2; shot 9-live
+[ -n "$(find_text "Songs you've skipped: 1")" ] || fail "the count didn't change"
 said "FATAL EXCEPTION" && fail "crashed"
 adb logcat -d > out/logcat.txt; log | tail -40
 echo "ALL PASSED"

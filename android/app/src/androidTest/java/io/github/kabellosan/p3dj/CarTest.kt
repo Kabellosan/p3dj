@@ -85,6 +85,31 @@ class CarTest {
         until("P3 again") { car.isPlaying && Channels.current.id == "p3" }
     }
 
+    /** Spotify isn't on the emulator, so this only goes as far as the app deciding to skip. */
+    @Test fun aSongSkippedBeforeIsSkippedAgain() {
+        fun said(what: String) = Dj.state.value.log.any { what in it }
+        main { car.setMediaItem(MediaItem.Builder().setMediaId("p3").build()); car.prepare(); car.play() }
+        until("P3") { car.isPlaying && Dj.state.value.mode == Dj.Mode.P3 }
+        main { Spotify.setPref("refresh", "made-up"); Skips.add("/ Test Artist - Bad Song") }
+        try {
+            main { Dj.onTitle("/ Test Artist - Fine Song") }
+            until("the fine song") { said("P3 song: Test Artist - Fine Song") }
+            assertTrue(main { !said("You've skipped") })
+            main { Dj.onTitle("/ TEST ARTIST - Bad song") }
+            until("recognising the bad song") { said("You've skipped TEST ARTIST · Bad song before") }
+            // Another channel: the pending skip is off, and the list counts there too.
+            main { car.setMediaItem(MediaItem.Builder().setMediaId("p5kbh").build()); car.prepare(); car.play() }
+            until("P5") { car.isPlaying && said("Channel: P5 København") }
+            Thread.sleep(8000)
+            assertEquals(Dj.Mode.P3, main { Dj.state.value.mode })
+            assertTrue(main { !said("Skipped it for you") && !said("Couldn't wake") })
+            main { Dj.onTitle("/ Test Artist - Bad Song") }
+            until("the bad song on P5") { said("You've skipped Test Artist · Bad Song before") }
+        } finally {
+            main { Skips.forget("/ Test Artist - Bad Song"); Spotify.setPref("refresh", null) }
+        }
+    }
+
     @Test fun voiceSearchPassedOnByTheCar() {
         val ask = MediaItem.Builder().setRequestMetadata(MediaItem.RequestMetadata.Builder().setSearchQuery("some fun satire").build()).build()
         main { car.setMediaItem(ask); car.prepare(); car.play() }
