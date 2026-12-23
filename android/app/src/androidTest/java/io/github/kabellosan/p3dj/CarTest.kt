@@ -27,7 +27,8 @@ class CarTest {
     private fun <T> ListenableFuture<T>.wait(): T = get(60, TimeUnit.SECONDS)
     private fun until(what: String, seconds: Int = 40, ok: () -> Boolean) {
         repeat(seconds * 4) { if (main(ok)) return; Thread.sleep(250) }
-        throw AssertionError("$what didn't happen. Now: " + main { "${car.currentMediaItem?.mediaId} playing=${car.isPlaying} state=${car.playbackState}" })
+        throw AssertionError("$what didn't happen. Now: " + main { "${car.currentMediaItem?.mediaId} playing=${car.isPlaying} state=${car.playbackState} " +
+            "playWhenReady=${car.playWhenReady} heldBack=${car.playbackSuppressionReason} mode=${Dj.state.value.mode}; ${Dj.state.value.log.take(4)}" })
     }
     private fun list(id: String): List<MediaItem> {
         val r = main { car.getChildren(id, 0, 100, null) }.wait()

@@ -113,6 +113,7 @@ class PlaybackService : MediaLibraryService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) = Dj.onPlaying(isPlaying)
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 pausedAt = if (playWhenReady) 0 else SystemClock.elapsedRealtime()
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) Dj.log("Paused: Android gave the sound to something else.")
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_IDLE && !exo.playWhenReady && !Forfra.active) Dj.onStopped()
