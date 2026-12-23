@@ -4,6 +4,8 @@ P3 DJ Forfra plays the morning show from the start using DR's own stream, and
 needs to know when each song starts and ends. P3's stream announces songs as
 "/ Artist - Title" and switches back to the show text when the hosts return.
 
+The hosts detector (tools/p3hosts.py) runs this alongside itself during the morning show.
+
 Writes songlog/YYYY-MM-DD.json (Copenhagen date) as a list of
 {"t": "2026-12-04T05:03:12.345Z", "title": "..."} and commits it every few
 minutes so the app can read it while the show is still on.
@@ -36,6 +38,13 @@ def commit(path: Path, msg: str) -> None:
         if subprocess.run(["git", "push", "-q"]).returncode == 0:
             return
         time.sleep(5)
+
+
+def save(path: Path, events: list[dict]) -> None:
+    """In one go, so whoever commits or reads the file never gets half of it."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(events, ensure_ascii=False, indent=0))
+    tmp.replace(path)
 
 
 def main(start_local: str, end_local: str, out_dir: str = "songlog", push: bool = True) -> None:
@@ -73,14 +82,14 @@ def main(start_local: str, end_local: str, out_dir: str = "songlog", push: bool 
                         events.append({"t": utc_now(), "title": title})
                         print(events[-1]["t"], title[:80], flush=True)
                         last = title
-                        path.write_text(json.dumps(events, ensure_ascii=False, indent=0))
+                        save(path, events)
                 if push and time.time() - last_commit > 120:
                     commit(path, f"P3 song log {today}")
                     last_commit = time.time()
         except Exception as e:
             print(f"stream error: {e}, reconnecting", file=sys.stderr, flush=True)
             time.sleep(3)
-    path.write_text(json.dumps(events, ensure_ascii=False, indent=0))
+    save(path, events)
     if push:
         commit(path, f"P3 song log {today} (final)")
 

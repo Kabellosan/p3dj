@@ -310,7 +310,8 @@ sealed class Ask {
     object Options : Ask()
     object Surprise : Ask()
     object Another : Ask()
-    object Radio : Ask()
+    /** A channel's id, "p4" or "p5" without a region, or null for whatever channel you last had. */
+    data class Radio(val channel: String?) : Ask()
 }
 
 object Asker {
@@ -373,7 +374,8 @@ object Asker {
         if (optionsOpen && said.size <= 2) COUNT.forEachIndexed { i, set -> if (said.any { it in set }) return Ask.Choose(i) }
         val show = showNamed(said, shows)
         if (show != null) return Ask.Play(show, said.any { it in LATEST })
-        if (has("p3", "live radio", "the radio", "radioen") && !has("podcast")) return Ask.Radio
+        val channel = Channels.named(said)
+        if ((channel != null || has("live radio", "the radio", "radioen")) && !has("podcast")) return Ask.Radio(channel)
         if (has("something else", "another one", "next one", "noget andet", "en anden", "næste")) return Ask.Another
         val moods = Mood.entries.filter { it.asked(said) }
         val topic = said.filter { w -> w !in FILLER && w !in LATEST && w.length > 1 && moods.none { it.asked(listOf(w)) } }

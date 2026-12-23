@@ -24,7 +24,7 @@ Open it on your Android phone in Chrome: **https://kabellosan.github.io/p3dj/**
   headphones or the lock screen.
 - **Back to P3 now** returns early. "Keep skipping if P3 plays two songs in a row" does what it says.
 
-- **Channel** (Live tab) picks another DR channel: P1, P2, P4 with its regions, P5, P6 Beat or P8 Jazz.
+- **Channel** (Live tab) picks another DR channel: P1, P2, P4 or P5 in your region, P6 Beat or P8 Jazz. The Android app has the same list, also in the car.
 - **Forfra** plays a P3 show from the start: this morning's, Friday's Lange Fredag, or any P3 show from
   the past week. The morning show and Lange Fredag get their song times a few minutes behind live,
   other shows whenever the song job next runs.
@@ -49,6 +49,8 @@ screen off, and wakes the Spotify app in the background instead of opening it.
   Without the package entry Spotify refuses the background connection.
 - `.github/workflows/android.yml` builds it, runs the unit tests, and plays P3 on an emulator with the screen
   off (`android/screen-off-test.sh`). Spotify isn't on the emulator, so test that half on a phone.
+- A P3 song you skip is remembered on the phone (`Skips.kt`) and skipped by itself the next time, in Live and in
+  Forfra. Going back to P3 within 75 seconds takes it back, and "Songs you've skipped" lists them all.
 - The **Shows** tab plays about 45 DR podcasts from DR's open feeds (`Catalogue` in `ShowLogic.kt`). Browse them, ask by
   mood or name, or take a suggestion. What it learns stays on the phone, and can be seen and cleared in the app. DR's
   sound only plays in Denmark, so `android/shows-test.sh` uses a made-up podcast for the playing part.

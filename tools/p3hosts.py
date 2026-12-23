@@ -15,6 +15,9 @@ Times are DR-stream times (the clock Forfra plays on). "until" is how far the au
 checked; a song still playing at that point has end null. The morning show and Friday's Lange
 Fredag are followed live, a few minutes behind. The rest is caught up on whenever a run is awake.
 
+While the morning show is on, P3's song titles are noted too (tools/p3songlog.py, YYYY-MM-DD.json), so
+the app knows which song is which and can skip the ones you've skipped before.
+
 Also writes songlog/shows.json: P3's shows of the past week and tomorrow, from DR's public
 schedule page, so the app can offer them by name.
 
@@ -31,11 +34,14 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+import p3songlog
 
 BASE = "https://drliveradio2.akamaized.net/hls/live/2118698/p3/"
 SEG = 1024 * 320 / 48000          # every DR segment is 6.8267 s
@@ -166,8 +172,8 @@ def songs_from(parts: list[tuple[str, float, float]], until: float) -> list[dict
     return out
 
 
-def push(path: Path, msg: str) -> None:
-    subprocess.run(["git", "add", str(path)], check=True)
+def push(path: Path, msg: str, *also: Path) -> None:
+    subprocess.run(["git", "add", str(path), *(str(p) for p in also if p.exists())], check=True)
     if subprocess.run(["git", "diff", "--cached", "--quiet"]).returncode == 0:
         return
     subprocess.run(["git", "commit", "-q", "-m", msg], check=True)
@@ -190,6 +196,9 @@ def run_day(day: dt.date, span: tuple[str, str], out_dir: Path, seg, live: bool,
     path = out_dir / f"{day.isoformat()}-{name}.json"
     out_dir.mkdir(parents=True, exist_ok=True)
     stream = Stream()
+    titles = out_dir / f"{day.isoformat()}.json"
+    if live and name == "audio":     # the titles are only on air once, so note them alongside. push() below saves them
+        threading.Thread(target=p3songlog.main, args=(*span, str(out_dir), False), daemon=True).start()
     parts: list[tuple[str, float, float]] = []
     done_to = a
     # Picking up after an earlier run: keep its finished songs, re-check from the last open one.
@@ -222,7 +231,7 @@ def run_day(day: dt.date, span: tuple[str, str], out_dir: Path, seg, live: bool,
             print(f"  checked to {hm(done_to)}: {len(songs)} songs"
                   + (f", last {hm(ts(last['start']))}-{hm(ts(last['end'])) if last['end'] else 'still on'}" if last else ""), flush=True)
             if do_push:
-                push(path, f"P3 songs found in the audio {day}")
+                push(path, f"P3 songs found in the audio {day}", titles)
             if finished:
                 for s in songs:
                     print(f"  song {hm(ts(s['start']))} - {hm(ts(s['end'])) if s['end'] else '?'}")

@@ -79,11 +79,20 @@ class ShowsTest {
         assertEquals(Ask.Options, Asker.parse("hvad kan du ellers spille", shows))
         assertEquals(Ask.Surprise, Asker.parse("surprise me", shows))
         assertEquals(Ask.Another, Asker.parse("play something else", shows))
-        assertEquals(Ask.Radio, Asker.parse("play P3", shows))
+        for ((said, id) in listOf("play P3" to "p3", "the radio" to null, "P4 please" to "p4", "afspil P4 Østjylland" to "p4aarhus",
+            "P4 Midt og Vest" to "p4vest", "p5 bornholm" to "p5bornholm", "P6 Beat" to "p6"))
+            assertEquals(said, Ask.Radio(id), Asker.parse(said, shows))
         assertEquals(Ask.Choose(1), Asker.parse("the second one", shows, true))
         assertEquals(Ask.Choose(0), Asker.parse("one", shows, true))
         assertEquals(Ask.Choose(2), Asker.parse("den tredje", shows, true))
         assertTrue("numbers mean nothing without options", Asker.parse("the second one", shows) !is Ask.Choose)
+    }
+
+    @Test fun channels() {
+        assertEquals(25, Channels.all.size)
+        assertEquals("ids and streams are all different", 50, Channels.all.flatMap { listOf(it.id, it.code) }.toSet().size)
+        assertEquals(10, Channels.inFamily("p5").size)
+        assertTrue(Channels.all.none { it.id == "radio" || it.id in Channels.REGIONAL })
     }
 
     // ---------- Which episode ----------

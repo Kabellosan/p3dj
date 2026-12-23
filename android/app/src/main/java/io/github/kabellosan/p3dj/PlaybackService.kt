@@ -36,7 +36,7 @@ import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
 
 /**
- * Plays P3 in the background (screen locked, car, lock screen) and turns the
+ * Plays the radio in the background (screen locked, car, lock screen) and turns the
  * "next track" button everywhere (notification, headphones, car, Android Auto) into Skip, and
  * "previous track" into a flip between the radio and your Spotify.
  */
@@ -65,18 +65,28 @@ class PlaybackService : MediaLibraryService() {
         }, afterMs)
     }
 
+    private val askAgain = Handler(Looper.getMainLooper())
+    private var startedAt = 0L
+    private var refusals = 0
+    private var askingAgain = false
+
+    /**
+     * Android 15 refuses sound to an app that isn't on the screen until its playback service counts as running,
+     * and that can be a moment after play was pressed in the car. The player then pauses itself, so press play again.
+     */
+    private fun askForSoundAgain(exo: ExoPlayer) {
+        refusals++
+        if (refusals == 1) Dj.log("Android wasn't ready to give the sound, trying again.")
+        askAgain.removeCallbacksAndMessages(null)
+        askAgain.postDelayed({
+            if (exo.playbackState == Player.STATE_IDLE) return@postDelayed          // stopped meanwhile
+            askingAgain = true
+            exo.playWhenReady = true
+            askingAgain = false
+        }, 300L * refusals)
+    }
+
     companion object {
-        const val STREAM = "https://live-icy.dr.dk/A/A05H.mp3"
-
-        fun p3Item(): MediaItem = MediaItem.Builder()
-            .setMediaId("p3")
-            .setUri(STREAM)
-            .setMediaMetadata(
-                MediaMetadata.Builder().setTitle("P3 live").setArtist("Radio DJ")
-                    .setIsPlayable(true).setIsBrowsable(false)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION).build()
-            ).build()
-
         private fun folder(id: String, title: String, type: Int = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, image: String? = null) = MediaItem.Builder()
             .setMediaId(id)
             .setMediaMetadata(
@@ -92,6 +102,11 @@ class PlaybackService : MediaLibraryService() {
             folder("moods", "Moods"),
             folder("shows", "Shows", MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS),
         )
+        /** P4 and P5 in the Radio tab, with their regions inside. */
+        private val regional = Channels.REGIONAL.map { folder("regions:$it", it.uppercase(), MediaMetadata.MEDIA_TYPE_FOLDER_RADIO_STATIONS) }
+        private val radio: List<MediaItem> = Channels.all.map { it.family }.distinct().map { f ->
+            regional.firstOrNull { it.mediaId == "regions:$f" } ?: Channels.inFamily(f).first().item()
+        }
     }
 
     @OptIn(UnstableApi::class)
@@ -112,10 +127,22 @@ class PlaybackService : MediaLibraryService() {
                     if (e is IcyInfo) Dj.onTitle(e.title)
                 }
             }
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = Shows.onItem(mediaItem?.mediaId)
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                Shows.onItem(mediaItem?.mediaId)
+                Channels.byId(mediaItem?.mediaId)?.let(Dj::tunedTo)
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) = Dj.onPlaying(isPlaying)
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                pausedAt = if (playWhenReady) 0 else SystemClock.elapsedRealtime()
+                val now = SystemClock.elapsedRealtime()
+                pausedAt = if (playWhenReady) 0 else now
+                if (playWhenReady) {
+                    startedAt = now
+                    if (!askingAgain) refusals = 0
+                } else if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                    askAgain.removeCallbacksAndMessages(null)
+                } else if (now - startedAt < 1500 && refusals < 5) {
+                    askForSoundAgain(exo)
+                } else Dj.log("Paused: Android gave the sound to something else.")
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_IDLE && !exo.playWhenReady && !Forfra.active) Dj.onStopped()
@@ -162,6 +189,7 @@ class PlaybackService : MediaLibraryService() {
 
             override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
                 if (!playWhenReady) {
+                    askAgain.removeCallbacksAndMessages(null)
                     exo.playWhenReady = false
                     Forfra.pausedByYou()
                     Dj.pausedByYou()
@@ -169,10 +197,10 @@ class PlaybackService : MediaLibraryService() {
                 }
                 // Pressing play while your music is on means "back to the hosts".
                 if (Forfra.state.value.mode == Forfra.Mode.SPOTIFY) Forfra.backToShow()
-                else if (Dj.state.value.mode == Dj.Mode.SPOTIFY) Dj.back("You went back to P3.")
+                else if (Dj.state.value.mode == Dj.Mode.SPOTIFY) Dj.back("You went back to ${Channels.current.name}.")
                 else {
                     val live = !Forfra.active && !Shows.active
-                    if (live && exo.currentMediaItem?.mediaId != "p3") exo.setMediaItem(p3Item())
+                    if (live && Channels.byId(exo.currentMediaItem?.mediaId) == null) exo.setMediaItem(Channels.current.item())
                     val stale = live && pausedAt > 0 && SystemClock.elapsedRealtime() - pausedAt > 5000
                     exo.playWhenReady = true
                     if (stale) exo.stop()         // reconnect, so you hear what's on air now
@@ -182,6 +210,7 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun handleStop(): ListenableFuture<*> {
+                askAgain.removeCallbacksAndMessages(null)
                 exo.playWhenReady = false
                 Forfra.stop()
                 Shows.stop()
@@ -203,6 +232,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
+        askAgain.removeCallbacksAndMessages(null)
         Forfra.stop()
         Dj.onStopped()
         Shows.detach()
@@ -222,7 +252,7 @@ class PlaybackService : MediaLibraryService() {
             session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String,
             page: Int, pageSize: Int, params: LibraryParams?
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
-            if (parentId != "root" && parentId != "radio") Shows.load()
+            if (parentId != "root" && parentId != "radio" && !parentId.startsWith("regions:")) Shows.load()
             val all = children(parentId)
             val from = (page.toLong() * pageSize).coerceIn(0L, all.size.toLong()).toInt()
             val to = (from.toLong() + pageSize).coerceAtMost(all.size.toLong()).toInt()
@@ -231,7 +261,8 @@ class PlaybackService : MediaLibraryService() {
 
         private fun children(id: String): List<MediaItem> = when {
             id == "root" -> tabs
-            id == "radio" -> listOf(p3Item())
+            id == "radio" -> radio
+            id.startsWith("regions:") -> Channels.inFamily(id.drop(8)).map { it.item() }
             id == "foryou" -> Shows.suggestions().map { listed(it.episode) }
             id == "moods" -> Mood.entries.map { folder("mood:${it.name}", it.label, MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS) }
             id == "shows" -> Catalogue.shows.filter { Shows.episodes(it).isNotEmpty() }.sortedBy { it.title.lowercase() }.map {
@@ -251,7 +282,7 @@ class PlaybackService : MediaLibraryService() {
             session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String
         ): ListenableFuture<LibraryResult<MediaItem>> = scope.future {
             if (mediaId.startsWith(Shows.PREFIX)) Shows.load()
-            val item = Shows.byId(mediaId)?.let(Shows::item) ?: if (mediaId == "root") root else tabs.firstOrNull { it.mediaId == mediaId } ?: p3Item()
+            val item = Shows.byId(mediaId)?.let(Shows::item) ?: if (mediaId == "root") root else (tabs + regional).firstOrNull { it.mediaId == mediaId } ?: (Channels.byId(mediaId) ?: Channels.current).item()
             LibraryResult.ofItem(item, null)
         }
 
@@ -274,7 +305,7 @@ class PlaybackService : MediaLibraryService() {
             mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> = scope.future { mutableListOf(resolve(mediaItems).first) }
 
-        /** One thing plays at a time: a show from where you left it, what you asked for, or P3. */
+        /** One thing plays at a time: a show from where you left it, what you asked for, or the radio. */
         override fun onSetMediaItems(
             mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
             startIndex: Int, startPositionMs: Long
@@ -286,11 +317,13 @@ class PlaybackService : MediaLibraryService() {
         private suspend fun resolve(items: List<MediaItem>): Pair<MediaItem, Long> {
             val asked = items.firstOrNull()
             val query = asked?.requestMetadata?.searchQuery
+            Channels.byId(asked?.mediaId)?.let { return it.item() to C.TIME_UNSET }
+            var channel = Channels.current
             val e = when {
                 asked?.mediaId?.startsWith(Shows.PREFIX) == true -> { Shows.load(); Shows.byId(asked.mediaId) }
-                !query.isNullOrBlank() -> Shows.ask(query).play
+                !query.isNullOrBlank() -> Shows.ask(query).let { r -> r.radio?.let { channel = it }; r.play }
                 else -> null
-            } ?: return p3Item() to C.TIME_UNSET
+            } ?: return channel.item() to C.TIME_UNSET
             Shows.takeOver()
             return Shows.item(e) to Shows.startMs(e)
         }

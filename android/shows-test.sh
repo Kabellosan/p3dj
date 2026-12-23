@@ -7,7 +7,8 @@ APK=$1; TESTS=$2; PKG=io.github.kabellosan.radiodj
 mkdir -p out
 shot() { adb exec-out screencap -p > "out/$1.png"; }
 log() { adb logcat -d -s P3DJ AndroidRuntime TestRunner; }
-fail() { echo "FAIL: $1"; shot failed; adb logcat -d > out/logcat.txt; log | tail -60; exit 1; }
+fail() { echo "FAIL: $1"; shot failed; adb logcat -d > out/logcat.txt; log | tail -60
+  echo "-- who had the sound"; grep -E "MediaFocusControl|AudioFocus|HardeningEnforcer|ForegroundService.*$PKG" out/logcat.txt | tail -40; exit 1; }
 # Claude can read the job's log but not its files, so the pictures go in the log too.
 pictures() { for f in out/*.png; do echo "::group::picture $f"; base64 -w0 "$f"; echo; echo "::endgroup::"; done; }
 trap pictures EXIT
@@ -73,7 +74,20 @@ adb shell dumpsys deviceidle unforce >/dev/null; adb shell input keyevent KEYCOD
 echo "== As the car sees it"
 adb shell am force-stop $PKG
 adb shell am instrument -w $PKG.test/androidx.test.runner.AndroidJUnitRunner | tee out/car.txt
-grep -q "^OK (3 tests)" out/car.txt || fail "the car test"
+grep -q "^OK (5 tests)" out/car.txt || fail "the car test"
+echo "Refused the sound at first, then given it: $(log | grep -c "trying again\.") times"
+said "FATAL EXCEPTION" && fail "crashed"
+
+echo "== The list of skipped songs"
+adb shell am force-stop $PKG
+prefs '<string name="tab">live</string><string name="skipList">[&quot;/ Artist One - First Song&quot;,&quot;/ Artist Two - Second Song&quot;]</string>'
+start; sleep 3
+tap "Songs you've skipped: 2"; sleep 2; shot 7-skipped
+tap "Artist Two"; wait_said "Forgotten: Artist Two" 5 || fail "tapping a skipped song didn't forget it"
+sleep 1; shot 8-forgotten
+[ -n "$(find_text 'Artist One')" ] || fail "the other skipped song is gone too"
+adb shell input keyevent BACK; sleep 2; shot 9-live
+[ -n "$(find_text "Songs you've skipped: 1")" ] || fail "the count didn't change"
 said "FATAL EXCEPTION" && fail "crashed"
 adb logcat -d > out/logcat.txt; log | tail -40
 echo "ALL PASSED"
