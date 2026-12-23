@@ -86,6 +86,18 @@ class CarTest {
         until("P3 again") { car.isPlaying && Channels.current.id == "p3" }
     }
 
+    /** A car that disconnects and comes straight back must get its sound every time, with the app nowhere on the screen. */
+    @Test fun startsEveryTimeAfterAStop() {
+        val episode = list("feed:prompt")[1].mediaId
+        repeat(15) { n ->
+            val id = if (n % 2 == 0) episode else "p3"
+            main { car.setMediaItem(MediaItem.Builder().setMediaId(id).build()); car.prepare(); car.play() }
+            until("start ${n + 1} ($id)", 15) { car.isPlaying && car.currentMediaItem?.mediaId == id }
+            leave()
+            connect()
+        }
+    }
+
     /** Spotify isn't on the emulator, so this only goes as far as the app deciding to skip. */
     @Test fun aSongSkippedBeforeIsSkippedAgain() {
         fun said(what: String) = Dj.state.value.log.any { what in it }
