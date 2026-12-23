@@ -1,55 +1,7 @@
 {
 "version": 1,
-"made": "2026-12-22T09:15:25.955Z",
+"made": "2026-12-23T00:50:06.561Z",
 "shows": [
-{
-"title": "Go' Morgen P3",
-"episode": "Go' Morgen P3",
-"start": "2026-12-16T05:03:00.000Z",
-"end": "2026-12-16T08:03:00.000Z"
-},
-{
-"title": "Drømmeholdet",
-"episode": "Drømmeholdet: Monster Troels og en F1-drøm",
-"start": "2026-12-16T08:03:00.000Z",
-"end": "2026-12-16T11:03:00.000Z"
-},
-{
-"title": "Popdatering",
-"episode": "Popdatering: Minder med Tim",
-"start": "2026-12-16T11:03:00.000Z",
-"end": "2026-12-16T13:03:00.000Z"
-},
-{
-"title": "Carte Blanche",
-"episode": "Carte Blanche: Hennihundekiks har fødselsdag",
-"start": "2026-12-16T13:03:00.000Z",
-"end": "2026-12-16T15:03:00.000Z"
-},
-{
-"title": "Balalajka",
-"episode": "Balalajka: BALA-QUIZ-LAJKA med Phillip Faber!",
-"start": "2026-12-16T15:03:00.000Z",
-"end": "2026-12-16T17:03:00.000Z"
-},
-{
-"title": "Nynne FM",
-"episode": "Nynne FM: Best of 2026",
-"start": "2026-12-16T17:03:00.000Z",
-"end": "2026-12-16T19:00:00.000Z"
-},
-{
-"title": "Crush",
-"episode": "Crush",
-"start": "2026-12-16T19:00:00.000Z",
-"end": "2026-12-16T21:00:00.000Z"
-},
-{
-"title": "Crush+",
-"episode": "Crush+",
-"start": "2026-12-16T21:00:00.000Z",
-"end": "2026-12-16T23:03:00.000Z"
-},
 {
 "title": "Go' Morgen P3",
 "episode": "Go' Morgen P3",
@@ -325,6 +277,30 @@
 "episode": "P3 med Alida Blakaj",
 "start": "2026-12-23T19:00:00.000Z",
 "end": "2026-12-23T21:00:00.000Z"
+},
+{
+"title": "JuleMorgen",
+"episode": "JuleMorgen",
+"start": "2026-12-24T06:03:00.000Z",
+"end": "2026-12-24T09:03:00.000Z"
+},
+{
+"title": "Du ved det",
+"episode": "Du ved det: En rigtig banger jul med Ena Cosovic & Emma Lincoln",
+"start": "2026-12-24T09:03:00.000Z",
+"end": "2026-12-24T11:03:00.000Z"
+},
+{
+"title": "Driving home for Christmas",
+"episode": "Driving home for Christmas",
+"start": "2026-12-24T11:03:00.000Z",
+"end": "2026-12-24T13:00:00.000Z"
+},
+{
+"title": "Drømmeholdet",
+"episode": "Jul på slottet med Drømmeholdet",
+"start": "2026-12-24T13:00:00.000Z",
+"end": "2026-12-24T23:03:00.000Z"
 }
 ]
 }
