@@ -65,6 +65,27 @@ class PlaybackService : MediaLibraryService() {
         }, afterMs)
     }
 
+    private val askAgain = Handler(Looper.getMainLooper())
+    private var startedAt = 0L
+    private var refusals = 0
+    private var askingAgain = false
+
+    /**
+     * Android 15 refuses sound to an app that isn't on the screen until its playback service counts as running,
+     * and that can be a moment after play was pressed in the car. The player then pauses itself, so press play again.
+     */
+    private fun askForSoundAgain(exo: ExoPlayer) {
+        refusals++
+        if (refusals == 1) Dj.log("Android wasn't ready to give the sound, trying again.")
+        askAgain.removeCallbacksAndMessages(null)
+        askAgain.postDelayed({
+            if (exo.playbackState == Player.STATE_IDLE) return@postDelayed          // stopped meanwhile
+            askingAgain = true
+            exo.playWhenReady = true
+            askingAgain = false
+        }, 300L * refusals)
+    }
+
     companion object {
         private fun folder(id: String, title: String, type: Int = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, image: String? = null) = MediaItem.Builder()
             .setMediaId(id)
@@ -112,8 +133,16 @@ class PlaybackService : MediaLibraryService() {
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) = Dj.onPlaying(isPlaying)
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                pausedAt = if (playWhenReady) 0 else SystemClock.elapsedRealtime()
-                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) Dj.log("Paused: Android gave the sound to something else.")
+                val now = SystemClock.elapsedRealtime()
+                pausedAt = if (playWhenReady) 0 else now
+                if (playWhenReady) {
+                    startedAt = now
+                    if (!askingAgain) refusals = 0
+                } else if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                    askAgain.removeCallbacksAndMessages(null)
+                } else if (now - startedAt < 1500 && refusals < 5) {
+                    askForSoundAgain(exo)
+                } else Dj.log("Paused: Android gave the sound to something else.")
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_IDLE && !exo.playWhenReady && !Forfra.active) Dj.onStopped()
@@ -160,6 +189,7 @@ class PlaybackService : MediaLibraryService() {
 
             override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
                 if (!playWhenReady) {
+                    askAgain.removeCallbacksAndMessages(null)
                     exo.playWhenReady = false
                     Forfra.pausedByYou()
                     Dj.pausedByYou()
@@ -180,6 +210,7 @@ class PlaybackService : MediaLibraryService() {
             }
 
             override fun handleStop(): ListenableFuture<*> {
+                askAgain.removeCallbacksAndMessages(null)
                 exo.playWhenReady = false
                 Forfra.stop()
                 Shows.stop()
@@ -201,6 +232,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
+        askAgain.removeCallbacksAndMessages(null)
         Forfra.stop()
         Dj.onStopped()
         Shows.detach()
