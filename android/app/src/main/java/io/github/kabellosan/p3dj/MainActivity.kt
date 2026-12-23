@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var source: TextView
     private lateinit var now: TextView
     private lateinit var skip: Button
+    private lateinit var channel: Button
     private lateinit var playStop: Button
     private lateinit var nextSong: Button
     private lateinit var connect: Button
@@ -163,18 +164,19 @@ class MainActivity : ComponentActivity() {
         val st = Dj.state.value
         val c = controller
         val playing = c?.playWhenReady == true && st.mode != Dj.Mode.OFF
-        source.show(if (st.mode == Dj.Mode.SPOTIFY) "YOUR SPOTIFY" else "P3 LIVE")
+        source.show(if (st.mode == Dj.Mode.SPOTIFY) "YOUR SPOTIFY" else "${Channels.current.name.uppercase()} LIVE")
         source.setTextColor(if (st.mode == Dj.Mode.SPOTIFY) green else red)
         now.show(if (st.mode == Dj.Mode.OFF) "Tap play to start" else st.nowPlaying)
         when (st.mode) {
-            Dj.Mode.OFF -> { skip.show("Play P3"); tint(skip, green, Color.BLACK) }
+            Dj.Mode.OFF -> { skip.show("Play ${Channels.current.name}"); tint(skip, green, Color.BLACK) }
             Dj.Mode.P3 -> { skip.show("Skip song"); tint(skip, green, Color.BLACK) }
-            Dj.Mode.SPOTIFY -> if (st.manual || st.returnAtMs == 0L) { skip.show("Back to P3"); tint(skip, red, Color.WHITE) } else {
+            Dj.Mode.SPOTIFY -> if (st.manual || st.returnAtMs == 0L) { skip.show("Back to ${Channels.current.name}"); tint(skip, red, Color.WHITE) } else {
                 val left = ((st.returnAtMs - android.os.SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(0)
-                skip.show("Back to P3 (%d:%02d)".format(left / 60, left % 60))
+                skip.show("Back to ${Channels.current.name} (%d:%02d)".format(left / 60, left % 60))
                 tint(skip, red, Color.WHITE)
             }
         }
+        channel.show("Channel: ${Channels.current.name}")
         playStop.show(if (playing) "Stop" else "Play")
         nextSong.visibility = if (st.mode == Dj.Mode.SPOTIFY) View.VISIBLE else View.GONE
         connect.show(if (Spotify.loggedIn) "Spotify connected (tap to reconnect)" else "Connect Spotify")
@@ -290,7 +292,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val r = Shows.ask(text)
             talk.say(r.text) {
-                if (r.radio) { showTab("live"); play() } else r.play?.let { playShow(it) }
+                if (r.radio != null) { showTab("live"); play(r.radio) } else r.play?.let { playShow(it) }
             }
         }
     }
@@ -424,11 +426,30 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    private fun play() {
+    private fun play(ch: Channel = Channels.current) {
         val c = controller ?: return
         if (Forfra.active) Forfra.stop()
-        if (c.currentMediaItem?.mediaId != "p3") c.setMediaItem(PlaybackService.p3Item())
+        Channels.current = ch
+        if (c.currentMediaItem?.mediaId != ch.id) c.setMediaItem(ch.item())
         c.play()
+        render()
+    }
+
+    /** Radio on: change right away. Radio off: it's what Play will play. P4 and P5 ask for the region next. */
+    private fun pickChannel(family: String? = null) {
+        val names: List<Pair<String, () -> Unit>> =
+            if (family == null) Channels.all.map { it.family }.distinct().map { f ->
+                if (f in Channels.REGIONAL) "${f.uppercase()} (pick a region)" to { pickChannel(f) }
+                else Channels.inFamily(f).first().let { it.name to { useChannel(it) } }
+            } else Channels.inFamily(family).map { it.name to { useChannel(it) } }
+        AlertDialog.Builder(this).setTitle(if (family == null) "Channel" else "Which ${family.uppercase()}?")
+            .setItems(names.map { it.first }.toTypedArray()) { _, i -> names[i].second() }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun useChannel(ch: Channel) {
+        if (Dj.state.value.mode != Dj.Mode.OFF && controller?.playWhenReady == true) { play(ch); return }
+        Channels.current = ch
+        render()
     }
 
     // ---------- UI ----------
@@ -530,7 +551,7 @@ class MainActivity : ComponentActivity() {
         }
         col.addView(TextView(this).apply { text = "Radio DJ - Px"; textSize = 28f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
         col.addView(TextView(this).apply {
-            text = "The P3 hosts, live. Bad song? Skip it and your Spotify takes over until the hosts are back. Works with the screen locked, and so do the car's buttons: next skips the song, back flips to your Spotify and back."
+            text = "DR's radio hosts, live. Bad song? Skip it and your Spotify takes over until the hosts are back. Works with the screen locked, and so do the car's buttons: next skips the song, back flips to your Spotify and back."
             setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f
         })
         col.addView(gap(14))
@@ -554,16 +575,19 @@ class MainActivity : ComponentActivity() {
         outer.addView(livePanel)
         run {
         val col = livePanel
+        channel = button("Channel") { pickChannel() }
+        col.addView(channel, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        col.addView(gap(10))
         source = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; letterSpacing = 0.06f }
         col.addView(source)
         now = TextView(this).apply { textSize = 21f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
         col.addView(now)
         col.addView(gap(14))
-        skip = button("Play P3", green, Color.BLACK) {
+        skip = button("Play", green, Color.BLACK) {
             when (Dj.state.value.mode) {
                 Dj.Mode.OFF -> play()
                 Dj.Mode.P3 -> Dj.skip()
-                Dj.Mode.SPOTIFY -> Dj.back("You went back to P3.")
+                Dj.Mode.SPOTIFY -> Dj.back("You went back to ${Channels.current.name}.")
             }
         }.apply { textSize = 28f; layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(120)) }
         col.addView(skip)

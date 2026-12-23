@@ -48,7 +48,7 @@ object Shows {
                      val learning: Boolean = true)
 
     /** What to say back, and what to play once it's said. */
-    data class Reply(val text: String, val play: Episode? = null, val radio: Boolean = false)
+    data class Reply(val text: String, val play: Episode? = null, val radio: Channel? = null)
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
@@ -262,7 +262,7 @@ object Shows {
         val open = _state.value.options
         val now = System.currentTimeMillis()
         val r = when (val a = Asker.parse(text, Catalogue.shows, open.isNotEmpty())) {
-            is Ask.Radio -> Reply("Here's P3.", radio = true)
+            is Ask.Radio -> Channels.asked(a.channel).let { Reply("Here's ${it.name}.", radio = it) }
             is Ask.Choose -> open.getOrNull(a.index)?.let { playing(it.episode) } ?: Reply("There's no number ${a.index + 1}.")
             is Ask.Play -> {
                 val eps = episodes(a.show)

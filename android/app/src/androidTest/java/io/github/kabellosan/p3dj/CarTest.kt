@@ -44,7 +44,9 @@ class CarTest {
 
     @Test fun listsForTheCarsScreen() {
         assertEquals(listOf("Radio", "For you", "Moods", "Shows"), list("root").map(::title))
-        assertEquals(listOf("p3"), list("radio").map { it.mediaId })
+        assertEquals(listOf("p3", "p1", "p2", "regions:p4", "regions:p5", "p6", "p8"), list("radio").map { it.mediaId })
+        assertEquals(10, list("regions:p4").size)
+        assertTrue(list("regions:p5").any { title(it) == "P5 Østjylland live" })
         assertTrue(list("foryou").size >= 4)
         assertEquals("Dårlig stemning", title(list("mood:SATIRE").first()))
         assertTrue(list("shows").size > 40)
@@ -74,6 +76,13 @@ class CarTest {
         main { car.setMediaItem(MediaItem.Builder().setMediaId("p3").build()); car.prepare(); car.play() }
         until("P3") { car.isPlaying && car.currentMediaItem?.mediaId == "p3" }
         assertEquals(Dj.Mode.P3, main { Dj.state.value.mode })
+        // Another channel, which play then remembers.
+        main { car.setMediaItem(MediaItem.Builder().setMediaId("p4aarhus").build()); car.prepare(); car.play() }
+        until("P4 Østjylland") { car.isPlaying && car.currentMediaItem?.mediaId == "p4aarhus" && Channels.current.id == "p4aarhus" }
+        main { car.stop() }; until("stop") { !car.isPlaying }
+        main { car.play() }; until("P4 again") { car.isPlaying && car.currentMediaItem?.mediaId == "p4aarhus" }
+        main { car.setMediaItem(MediaItem.Builder().setMediaId("p3").build()); car.prepare(); car.play() }
+        until("P3 again") { car.isPlaying && Channels.current.id == "p3" }
     }
 
     @Test fun voiceSearchPassedOnByTheCar() {

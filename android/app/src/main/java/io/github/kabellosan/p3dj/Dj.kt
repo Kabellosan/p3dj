@@ -67,6 +67,7 @@ object Dj {
     private var skipping: Song? = null
     private var lastSongTitle: String? = null
     private var firstTitle = true
+    private var tuned = Channels.all.first()  // the channel in the player
     private var returnJob: Job? = null
     private var startJob: Job? = null
     private var skipStartedMs = 0L
@@ -117,7 +118,7 @@ object Dj {
             nowPlaying = when (_state.value.mode) {
                 Mode.SPOTIFY -> if (_state.value.manual) SpotifyWatch.last?.point?.name ?: "Your music"
                     else skipping?.let { "Skipping: ${it.label}" } ?: "Skipping"
-                else -> if (s != null && songPlaying()) s.label else "P3 live"
+                else -> if (s != null && songPlaying()) s.label else "${tuned.name} live"
             })
     }
 
@@ -126,6 +127,20 @@ object Dj {
         if (Forfra.active || Shows.active) return
         if (isPlaying && _state.value.mode == Mode.OFF) { _state.value = _state.value.copy(mode = Mode.P3); publish() }
         if (isPlaying) SpotifyRemote.hold(app)
+    }
+
+    /** Another channel is in the player: what the last one was playing doesn't count any more. */
+    fun tunedTo(c: Channel) {
+        Channels.current = c
+        if (c == tuned) return
+        // Your music gives way: you picked a channel to hear it.
+        if (_state.value.mode == Mode.SPOTIFY) back("Changing to ${c.name}.")
+        tuned = c
+        song = null
+        lastSongTitle = null
+        firstTitle = true
+        log("Channel: ${c.name}")
+        publish()
     }
 
     /** Forfra is starting: leave live mode without touching the player. */
@@ -176,11 +191,13 @@ object Dj {
             val artist = if (i >= 0) s.substring(0, i) else s
             val track = if (i >= 0) s.substring(i + 3) else null
             val seen = now()
+            val from = tuned
             scope.launch {
                 val len = if (Spotify.loggedIn) Spotify.songLength(artist, track) else null
+                if (tuned != from) return@launch       // you changed channel meanwhile
                 val start = if (!first) seen - 3000 else seen - 45000
                 song = Song(title, artist, track, start, !first, len)
-                log("P3 song: $artist - ${track ?: ""} (${len?.let { "${it.toInt()} s" } ?: "length unknown"})")
+                log("${tuned.name} song: $artist - ${track ?: ""} (${len?.let { "${it.toInt()} s" } ?: "length unknown"})")
                 onNewSong()
                 publish()
             }
@@ -191,7 +208,7 @@ object Dj {
             if (_state.value.mode == Mode.SPOTIFY && !_state.value.manual && sk != null && !HostsEar.working) {
                 val played = (now() - sk.startMs) / 1000.0
                 val enough = sk.len?.let { played >= 0.6 * it } ?: (played >= 90)
-                if (enough && sinceSkipS() >= MIN_HOLD_S) back("P3's now-playing says the show is back, back to P3.")
+                if (enough && sinceSkipS() >= MIN_HOLD_S) back("${tuned.name}'s now-playing says the show is back, back to ${tuned.name}.")
             }
             publish()
         }
@@ -204,11 +221,11 @@ object Dj {
         if (_state.value.mode != Mode.SPOTIFY || _state.value.manual || skipping?.title == s.title) return
         if (isLateTitle(sinceSkipS())) {
             skipping = s
-            log("P3's song info caught up: you're skipping ${s.artist} - ${s.track ?: ""}.")
+            log("${tuned.name}'s song info caught up: you're skipping ${s.artist} - ${s.track ?: ""}.")
             publish()
             return
         }
-        back("P3 started a new song, back to P3.")
+        back("${tuned.name} started a new song, back to ${tuned.name}.")
     }
 
     // ---------- Skip and return ----------
@@ -237,7 +254,7 @@ object Dj {
     fun flip() {
         when (_state.value.mode) {
             Mode.OFF -> return
-            Mode.SPOTIFY -> { back("Back button: P3 live. Your Spotify song waits where it was."); return }
+            Mode.SPOTIFY -> { back("Back button: ${tuned.name} live. Your Spotify song waits where it was."); return }
             Mode.P3 -> {}
         }
         if (!Spotify.loggedIn) { log("Connect Spotify first."); return }
@@ -266,7 +283,7 @@ object Dj {
                 p.volume = 0f
                 SpotifyWatch.start(
                     onLook = { publish() },
-                    onBack = { back("Back button: P3 live. Your song waits where it was.", it) },
+                    onBack = { back("Back button: ${tuned.name} live. Your song waits where it was.", it) },
                     onGivenUp = { log("Paused for 15 minutes, stopping."); p.playWhenReady = false; p.stop(); onStopped() },
                 )
             } catch (e: CancellationException) {
@@ -281,19 +298,19 @@ object Dj {
     private fun returnWhenHostsTalk() {
         val rule = HostsRule()
         var why: String? = null
-        HostsEar.listen { talking -> if (rule.hear(talking) && why == null) why = "The hosts are talking, back to P3." }
+        HostsEar.listen { talking -> if (rule.hear(talking) && why == null) why = "The hosts are talking, back to ${tuned.name}." }
         returnJob?.cancel()
         returnJob = scope.launch {
             var toldPaused = false
             while (true) {
                 delay(250)
-                if (why == null && now() >= limitMs()) why = "P3's song should be over, back to P3."
+                if (why == null && now() >= limitMs()) why = "${tuned.name}'s song should be over, back to ${tuned.name}."
                 // Only shown when it's a real countdown, not when we're waiting for the hosts.
                 val shown = if (HostsEar.working || sinceSkipS() < 5) 0 else limitMs()
                 if (shown != _state.value.returnAtMs) _state.value = _state.value.copy(returnAtMs = shown)
                 val reason = why ?: continue
                 if (!SpotifyWatch.paused) { back(reason); return@launch }
-                if (!toldPaused) log("Your music is paused, so P3 waits until you press play.")
+                if (!toldPaused) log("Your music is paused, so ${tuned.name} waits until you press play.")
                 toldPaused = true
             }
         }
@@ -405,7 +422,7 @@ object Dj {
                 if (dev != null) return dev.name to start(dev.id)
             }
         }
-        throw Exception("Couldn't wake Spotify (${SpotifyRemote.status.value}). Staying on P3.")
+        throw Exception("Couldn't wake Spotify (${SpotifyRemote.status.value}). Staying on ${tuned.name}.")
     }
 
     /** Carries on with the song you left, at the same spot. */
@@ -451,7 +468,7 @@ object Dj {
             pickForLength(target)?.let { pick ->
                 val uris = org.json.JSONArray((listOf(pick.uri) + nextUris(5).filter { it != pick.uri }))
                 Spotify.api("PUT", url, org.json.JSONObject().put("uris", uris))
-                log("Picked \"${pick.name}\" (${pick.seconds.toInt() / 60}:${"%02d".format(pick.seconds.toInt() % 60)}) to fit P3's song.")
+                log("Picked \"${pick.name}\" (${pick.seconds.toInt() / 60}:${"%02d".format(pick.seconds.toInt() % 60)}) to fit ${tuned.name}'s song.")
                 return pick.seconds
             }
             log("No song of yours is short enough to fit, playing as usual.")

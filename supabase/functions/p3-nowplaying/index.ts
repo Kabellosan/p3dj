@@ -4,9 +4,12 @@
 // Browsers can't read this themselves: the stream's CORS rules block the Icy-MetaData header.
 // Only these streams can be asked for. Same list as config.js.
 const STREAMS = new Map(Object.entries({
-  p3: "A05H", p1: "A03H", p2: "A04H", p5: "A28H", p6: "A29H", p8: "A22H",
+  p3: "A05H", p1: "A03H", p2: "A04H", p6: "A29H", p8: "A22H",
   p4kbh: "A08H", p4sjaelland: "A11H", p4fyn: "A07H", p4aarhus: "A14H", p4vest: "A09H",
   p4nord: "A10H", p4trekanten: "A13H", p4syd: "A12H", p4esbjerg: "A15H", p4bornholm: "A06H",
+  p5kbh: "A28H", p5sjaelland: "A19H", p5fyn: "A02H", p5aarhus: "A24H", p5vest: "A17H",
+  p5nord: "A18H", p5trekanten: "A23H", p5syd: "A20H", p5esbjerg: "A26H", p5bornholm: "A30H",
+  p5: "A28H",   // web app v27 knew one P5
 }));
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Cache-Control": "no-store" };
 

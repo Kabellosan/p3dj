@@ -1,5 +1,5 @@
 // P3 DJ: listen to P3 live, skip a song to Spotify, come back when the hosts do.
-const VERSION = 27;   // bump together with the ?v= in index.html so phones fetch the new file
+const VERSION = 28;   // bump together with the ?v= in index.html so phones fetch the new file
 const CFG = window.P3DJ_CONFIG;
 const REDIRECT = location.origin + location.pathname;
 const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state user-read-playback-state";
@@ -15,6 +15,7 @@ function log(msg) {
   const el = $("log"); el.textContent = (line + "\n" + el.textContent).slice(0, 3000);
 }
 // The channel the Live tab plays. Forfra is always P3.
+if (store.get("channel") === "p5") store.set("channel", "p5kbh");   // v27 knew one P5
 const ch = () => CFG.channels.find((c) => c.id === store.get("channel")) || CFG.channels[0];
 const status = (m) => ($("status").textContent = m);
 
@@ -691,7 +692,12 @@ async function init() {
   loadPool().catch((e) => log(e.message));
   showSource();
   $("music").onclick = openLibrary;
-  $("channel").innerHTML = CFG.channels.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
+  const option = (c) => `<option value="${c.id}">${esc(c.name)}</option>`;
+  const family = (c) => c.id.slice(0, 2);
+  $("channel").innerHTML = [...new Set(CFG.channels.map(family))].map((f) => {
+    const list = CFG.channels.filter((c) => family(c) === f);
+    return list.length > 1 ? `<optgroup label="${f.toUpperCase()}">${list.map(option).join("")}</optgroup>` : option(list[0]);
+  }).join("");
   $("channel").value = ch().id;
   $("channel").onchange = () => changeChannel($("channel").value);
   $("volume").value = store.get("volume") || "100";
