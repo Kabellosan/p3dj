@@ -360,10 +360,11 @@ class MainActivity : ComponentActivity() {
         scroll.post { scroll.smoothScrollTo(0, if (where == null) 0 else fromTop(shList) - strip.height) }
     }
 
+    /** How far down the page it is, wherever the page is scrolled to. */
     private fun fromTop(v: View): Int {
         val r = android.graphics.Rect(0, 0, v.width, v.height)
         scroll.offsetDescendantRectToMyCoords(v, r)
-        return r.top + scroll.scrollY
+        return r.top
     }
 
     private fun heading(t: String) = TextView(this).apply { text = t; textSize = 21f; setTextColor(Look.CREAM); typeface = Look.title(context); setPadding(0, dp(18), 0, dp(4)) }
