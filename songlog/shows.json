@@ -1,49 +1,7 @@
 {
 "version": 1,
-"made": "2026-12-23T00:50:06.561Z",
+"made": "2026-12-24T02:53:19.393Z",
 "shows": [
-{
-"title": "Go' Morgen P3",
-"episode": "Go' Morgen P3",
-"start": "2026-12-17T05:03:00.000Z",
-"end": "2026-12-17T08:03:00.000Z"
-},
-{
-"title": "Drømmeholdet",
-"episode": "Drømmeholdet: Sørens hånd og kongelige balletsko",
-"start": "2026-12-17T08:03:00.000Z",
-"end": "2026-12-17T11:03:00.000Z"
-},
-{
-"title": "Popdatering",
-"episode": "Popdatering: CARLLO YABOY fik Medina til at græde",
-"start": "2026-12-17T11:03:00.000Z",
-"end": "2026-12-17T13:03:00.000Z"
-},
-{
-"title": "Dragehjerter",
-"episode": "Dragehjerter",
-"start": "2026-12-17T13:03:00.000Z",
-"end": "2026-12-17T17:03:00.000Z"
-},
-{
-"title": "Nynne FM",
-"episode": "Nynne FM: Årets sidste Ugens Sejeste",
-"start": "2026-12-17T17:03:00.000Z",
-"end": "2026-12-17T19:00:00.000Z"
-},
-{
-"title": "Crush",
-"episode": "Crush",
-"start": "2026-12-17T19:00:00.000Z",
-"end": "2026-12-17T21:00:00.000Z"
-},
-{
-"title": "Den sidste time",
-"episode": "Den sidste time: Nikita Klæstrup elsker 'Jul i Valhal'",
-"start": "2026-12-17T21:00:00.000Z",
-"end": "2026-12-17T23:03:00.000Z"
-},
 {
 "title": "Go' Morgen P3",
 "episode": "Go' Morgen P3",
@@ -301,6 +259,42 @@
 "episode": "Jul på slottet med Drømmeholdet",
 "start": "2026-12-24T13:00:00.000Z",
 "end": "2026-12-24T23:03:00.000Z"
+},
+{
+"title": "JuleMorgen",
+"episode": "JuleMorgen",
+"start": "2026-12-25T06:03:00.000Z",
+"end": "2026-12-25T09:03:00.000Z"
+},
+{
+"title": "P3 med Oliver Gohr",
+"episode": "P3 med Oliver Gohr",
+"start": "2026-12-25T09:03:00.000Z",
+"end": "2026-12-25T11:03:00.000Z"
+},
+{
+"title": "Greatest Hits",
+"episode": "Greatest Greatest Hits",
+"start": "2026-12-25T11:03:00.000Z",
+"end": "2026-12-25T13:00:00.000Z"
+},
+{
+"title": "P3 med Alida Blakaj",
+"episode": "P3 med Alida Blakaj",
+"start": "2026-12-25T13:00:00.000Z",
+"end": "2026-12-25T16:00:00.000Z"
+},
+{
+"title": "P3 med Malte August",
+"episode": "P3 med Malte August",
+"start": "2026-12-25T16:00:00.000Z",
+"end": "2026-12-25T19:00:00.000Z"
+},
+{
+"title": "Flex",
+"episode": "Flex: Fred again - igen",
+"start": "2026-12-25T19:00:00.000Z",
+"end": "2026-12-25T21:00:00.000Z"
 }
 ]
 }
