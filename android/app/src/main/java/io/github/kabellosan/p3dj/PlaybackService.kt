@@ -12,7 +12,6 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -21,7 +20,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
-import androidx.media3.extractor.metadata.icy.IcyInfo
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
@@ -55,11 +53,15 @@ class PlaybackService : MediaLibraryService() {
             else super.getRetryDelayMsFor(info)
     }
 
+    /** DR keeps half an hour of a live channel, so a new connection would carry on where the old one stopped. */
+    private fun toLive(exo: ExoPlayer) { if (Channels.byId(exo.currentMediaItem?.mediaId) != null) exo.seekToDefaultPosition() }
+
     private fun reconnect(exo: ExoPlayer, afterMs: Long = 2000) {
         main.removeCallbacksAndMessages(null)
         main.postDelayed({
             if (exo.playWhenReady && (Forfra.active || Shows.active || Dj.state.value.mode != Dj.Mode.OFF)) {
                 exo.stop()          // Forfra keeps its place in the show
+                toLive(exo)
                 exo.prepare()
             }
         }, afterMs)
@@ -121,12 +123,7 @@ class PlaybackService : MediaLibraryService() {
             .setMediaSourceFactory(DefaultMediaSourceFactory(this).setLoadErrorHandlingPolicy(keepTrying))
             .build()
         exo.addListener(object : Player.Listener {
-            override fun onMetadata(metadata: Metadata) {
-                for (i in 0 until metadata.length()) {
-                    val e = metadata.get(i)
-                    if (e is IcyInfo) Dj.onTitle(e.title)
-                }
-            }
+            override fun onEvents(player: Player, events: Player.Events) = Titles.follow(player)
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 Shows.onItem(mediaItem?.mediaId)
                 Channels.byId(mediaItem?.mediaId)?.let(Dj::tunedTo)
@@ -203,7 +200,7 @@ class PlaybackService : MediaLibraryService() {
                     if (live && Channels.byId(exo.currentMediaItem?.mediaId) == null) exo.setMediaItem(Channels.current.item())
                     val stale = live && pausedAt > 0 && SystemClock.elapsedRealtime() - pausedAt > 5000
                     exo.playWhenReady = true
-                    if (stale) exo.stop()         // reconnect, so you hear what's on air now
+                    if (stale) { exo.stop(); toLive(exo) }         // so you hear what's on air now
                     exo.prepare()
                 }
                 return Futures.immediateVoidFuture()
@@ -233,6 +230,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
         askAgain.removeCallbacksAndMessages(null)
+        Titles.stop()
         Forfra.stop()
         Dj.onStopped()
         Shows.detach()

@@ -2,10 +2,14 @@ package io.github.kabellosan.p3dj
 
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 
 /** One of DR's radio channels. [id] is also its id in the car's list. */
 data class Channel(val id: String, val name: String, val code: String) {
-    val url get() = "https://live-icy.dr.dk/A/$code.mp3"
+    /** The sound, as AAC at 96 kbit/s. Starts right away, but has no song titles. */
+    val url get() = "https://drliveradio2.akamaized.net/hls/live/2118698/${if (regional) family + Channels.REGION_NAMES.getValue(id.drop(2)) else id}/playlist-96000.m3u8"
+    /** DR's mp3 stream, slow to answer, but it says what's playing (see Titles). */
+    val titlesUrl get() = "https://live-icy.dr.dk/A/$code.mp3"
     /** "P4" and "P5" have regions, which the lists keep together. */
     val family get() = id.take(2)
     val regional get() = family in Channels.REGIONAL
@@ -13,6 +17,9 @@ data class Channel(val id: String, val name: String, val code: String) {
     fun item(): MediaItem = MediaItem.Builder()
         .setMediaId(id)
         .setUri(url)
+        .setMimeType(MimeTypes.APPLICATION_M3U8)
+        // Never play faster or slower to stay at the same distance from live: that would bend the music.
+        .setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build())
         .setMediaMetadata(
             MediaMetadata.Builder().setTitle("$name live").setArtist("Radio DJ")
                 .setIsPlayable(true).setIsBrowsable(false)
@@ -23,6 +30,9 @@ data class Channel(val id: String, val name: String, val code: String) {
 /** DR's channels for Live. The web app's config.js has the same list. Forfra is always P3. */
 object Channels {
     val REGIONAL = listOf("p4", "p5")
+    /** What the regions are called in DR's stream addresses. */
+    val REGION_NAMES = mapOf("kbh" to "kobenhavn", "sjaelland" to "sjaelland", "fyn" to "fyn", "aarhus" to "ostjylland", "vest" to "midtvest",
+        "nord" to "nordjylland", "trekanten" to "trekanten", "syd" to "syd", "esbjerg" to "esbjerg", "bornholm" to "bornholm")
 
     private fun regions(family: String, vararg r: Triple<String, String, String>) =
         r.map { (id, name, code) -> Channel(family + id, "${family.uppercase()} $name", code) }

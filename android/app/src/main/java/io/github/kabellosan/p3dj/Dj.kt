@@ -194,9 +194,10 @@ object Dj {
         _state.value = _state.value.copy(returnAtMs = 0, manual = false, waking = false)
     }
 
-    fun onTitle(raw: String?) {
+    /** [began] = the title came up while we were reading along, so the song starts now. Otherwise it may have been on for a while. */
+    fun onTitle(raw: String?, began: Boolean = true) {
         val title = raw?.trim() ?: ""
-        val first = firstTitle
+        val first = firstTitle || !began
         firstTitle = false
         if (title.isNotEmpty()) titleIsSong = title.startsWith("/")
         if (title.startsWith("/")) {
@@ -237,7 +238,8 @@ object Dj {
         val s = song ?: return
         if (_state.value.mode != Mode.SPOTIFY || _state.value.manual || skipping?.title == s.title) return
         // A skip from the list started at its title, so there the next title really is another song.
-        if (!judge.again && isLateTitle(sinceSkipS())) {
+        // The titles can take a minute to come in. The first one is then the song you're already skipping, not a new one.
+        if (!judge.again && (isLateTitle(sinceSkipS()) || (skipping == null && !s.startKnown))) {
             skipping = s
             judge.lateTitle(s.title)
             log("${tuned.name}'s song info caught up: you're skipping ${s.artist} - ${s.track ?: ""}.")
