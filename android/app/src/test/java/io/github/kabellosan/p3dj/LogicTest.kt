@@ -207,4 +207,23 @@ class LogicTest {
         assertEquals(1200.0, SongList.again(listOf(FfSong("y", 1004.0, 1200.0)), a)!!.end!!, 0.0)
         assertNull(SongList.again(listOf(FfSong("y", 1100.0, 1200.0)), a))
     }
+
+    @Test fun titlesAreTimedByTheSoundBeforeThem() {
+        fun block(title: String?): ByteArray {
+            val t = title?.let { "StreamTitle='$it';".toByteArray() } ?: ByteArray(0)
+            val n = (t.size + 15) / 16
+            return ByteArray(16000) + byteArrayOf(n.toByte()) + t.copyOf(n * 16)
+        }
+        val stream = block("Go' morgen P3 æøå") + block(null) + block("/ Burhan G - Tinka") + ByteArray(500)
+        val icy = IcyTitles(stream.inputStream(), 16000, 128, 100_000)
+        assertEquals(TimedTitle("Go' morgen P3 æøå", 94_800, false), icy.next())
+        assertEquals(TimedTitle("/ Burhan G - Tinka", 97_800, true), icy.next())      // 3 blocks of a second
+        assertNull(icy.next())
+    }
+
+    @Test fun everyChannelHasItsFastStream() {
+        assertTrue(Channels.byId("p3")!!.url.endsWith("/p3/playlist-96000.m3u8"))
+        assertTrue(Channels.byId("p5vest")!!.url.endsWith("/p5midtvest/playlist-96000.m3u8"))
+        assertEquals(25, Channels.all.map { it.url }.distinct().size)
+    }
 }

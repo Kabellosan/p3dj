@@ -256,3 +256,36 @@ object SongList {
     fun again(songs: List<FfSong>, s: FfSong) =
         songs.firstOrNull { it.key == s.key } ?: songs.firstOrNull { abs(it.start - s.start) < 30 }
 }
+
+/** A song title, and when the sound it belongs to went out, on the clock of DR's HLS stream. [began] = it came up while we were reading. */
+data class TimedTitle(val title: String, val atMs: Long, val began: Boolean)
+
+/**
+ * Reads the titles out of DR's mp3 stream. There's one after every [every] bytes of sound, or a zero if nothing changed.
+ * The first byte is 5 s behind the clock of DR's HLS stream (measured 5.0 to 5.7 s on P1, P3 and P4 on 2026-12-24 by
+ * comparing the sound), and from there the bytes count the time.
+ */
+class IcyTitles(from: java.io.InputStream, private val every: Int, private val kbps: Int, private val startedMs: Long) {
+    companion object { const val LAG_MS = 5200L }
+    private val data = java.io.DataInputStream(from)
+    private var bytes = 0L
+
+    /** The next title, or null when the stream has ended. */
+    fun next(): TimedTitle? {
+        val sound = ByteArray(every)
+        try {
+            while (true) {
+                data.readFully(sound)
+                bytes += every
+                val n = data.readUnsignedByte() * 16
+                if (n == 0) continue
+                val raw = ByteArray(n).also(data::readFully).let { it.copyOf(it.indexOf(0).let { end -> if (end < 0) n else end }) }
+                val text = raw.toString(Charsets.UTF_8).let { if ('\uFFFD' in it) raw.toString(Charsets.ISO_8859_1) else it }
+                val title = Regex("StreamTitle='(.*?)';", RegexOption.DOT_MATCHES_ALL).find(text)?.groupValues?.get(1) ?: continue
+                // Whatever is said about the very first block was already true when it started.
+                val began = bytes > every
+                return TimedTitle(title, startedMs - LAG_MS + if (began) bytes * 8 / kbps else 0, began)
+            }
+        } catch (_: java.io.EOFException) { return null }
+    }
+}

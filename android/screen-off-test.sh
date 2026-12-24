@@ -78,6 +78,10 @@ echo "== Forfra from $START, screen off for 1 minute"
 adb shell dumpsys deviceidle unforce >/dev/null
 adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard; sleep 2
 tap "Forfra" forfra; sleep 2; shot 3-forfra
+playing || fail "looking at the Forfra tab stopped P3"
+tap "Still on: P3 live" still-on; sleep 1
+playing || fail "going back to the Live tab stopped P3"
+tap "Forfra" forfra; sleep 1
 tap "Play from" ffplay
 wait_playing 40 || fail "Forfra didn't start"
 sleep 3; shot 4-forfra-on

@@ -58,6 +58,8 @@ object Dj {
                      val manual: Boolean = false,
                      /** The radio is playing a song right now, not the hosts talking. */
                      val songOn: Boolean = false,
+                     /** Spotify has been asked for your music, but it isn't on yet. */
+                     val waking: Boolean = false,
                      val log: List<String> = emptyList())
 
     private val _state = MutableStateFlow(State())
@@ -189,12 +191,13 @@ object Dj {
         keepCpuOn(false)
         if (pause && _state.value.mode == Mode.SPOTIFY) pauseSpotify()
         skipping = null
-        _state.value = _state.value.copy(returnAtMs = 0, manual = false)
+        _state.value = _state.value.copy(returnAtMs = 0, manual = false, waking = false)
     }
 
-    fun onTitle(raw: String?) {
+    /** [began] = the title came up while we were reading along, so the song starts now. Otherwise it may have been on for a while. */
+    fun onTitle(raw: String?, began: Boolean = true) {
         val title = raw?.trim() ?: ""
-        val first = firstTitle
+        val first = firstTitle || !began
         firstTitle = false
         if (title.isNotEmpty()) titleIsSong = title.startsWith("/")
         if (title.startsWith("/")) {
@@ -235,7 +238,8 @@ object Dj {
         val s = song ?: return
         if (_state.value.mode != Mode.SPOTIFY || _state.value.manual || skipping?.title == s.title) return
         // A skip from the list started at its title, so there the next title really is another song.
-        if (!judge.again && isLateTitle(sinceSkipS())) {
+        // The titles can take a minute to come in. The first one is then the song you're already skipping, not a new one.
+        if (!judge.again && (isLateTitle(sinceSkipS()) || (skipping == null && !s.startKnown))) {
             skipping = s
             judge.lateTitle(s.title)
             log("${tuned.name}'s song info caught up: you're skipping ${s.artist} - ${s.track ?: ""}.")
@@ -329,16 +333,19 @@ object Dj {
         p.setAudioAttributes(attrs, false)
         p.volume = 0.25f
         startJob?.cancel()
+        _state.value = _state.value.copy(waking = true)
         startJob = scope.launch {
             try {
                 start()
                 p.volume = 0f
+                _state.value = _state.value.copy(waking = false)
                 SpotifyWatch.start(
                     onLook = { publish() },
                     onBack = { back("Back button: ${tuned.name} live. Your song waits where it was.", it) },
                     onGivenUp = { log("Paused for 15 minutes, stopping."); p.playWhenReady = false; p.stop(); onStopped() },
                 )
             } catch (e: CancellationException) {
+                if (_state.value.mode != Mode.SPOTIFY && !Forfra.active) pauseSpotify()     // the call to start it may have got through after all
                 throw e
             } catch (e: Exception) {
                 log(e.message ?: failed)
