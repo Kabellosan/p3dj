@@ -58,6 +58,8 @@ object Dj {
                      val manual: Boolean = false,
                      /** The radio is playing a song right now, not the hosts talking. */
                      val songOn: Boolean = false,
+                     /** Spotify has been asked for your music, but it isn't on yet. */
+                     val waking: Boolean = false,
                      val log: List<String> = emptyList())
 
     private val _state = MutableStateFlow(State())
@@ -189,7 +191,7 @@ object Dj {
         keepCpuOn(false)
         if (pause && _state.value.mode == Mode.SPOTIFY) pauseSpotify()
         skipping = null
-        _state.value = _state.value.copy(returnAtMs = 0, manual = false)
+        _state.value = _state.value.copy(returnAtMs = 0, manual = false, waking = false)
     }
 
     fun onTitle(raw: String?) {
@@ -329,16 +331,19 @@ object Dj {
         p.setAudioAttributes(attrs, false)
         p.volume = 0.25f
         startJob?.cancel()
+        _state.value = _state.value.copy(waking = true)
         startJob = scope.launch {
             try {
                 start()
                 p.volume = 0f
+                _state.value = _state.value.copy(waking = false)
                 SpotifyWatch.start(
                     onLook = { publish() },
                     onBack = { back("Back button: ${tuned.name} live. Your song waits where it was.", it) },
                     onGivenUp = { log("Paused for 15 minutes, stopping."); p.playWhenReady = false; p.stop(); onStopped() },
                 )
             } catch (e: CancellationException) {
+                if (_state.value.mode != Mode.SPOTIFY && !Forfra.active) pauseSpotify()     // the call to start it may have got through after all
                 throw e
             } catch (e: Exception) {
                 log(e.message ?: failed)

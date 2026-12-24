@@ -2,6 +2,7 @@ package io.github.kabellosan.p3dj
 
 import android.Manifest
 import android.app.AlertDialog
+import android.animation.ObjectAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -18,6 +19,7 @@ import android.text.style.StyleSpan
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -39,6 +41,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.MoreExecutors
@@ -56,6 +59,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private var controller: MediaController? = null
+    private var wanted: (() -> Unit)? = null        // a play you tapped before the player was ready
+    private var joining = false
+    private var waitingSince = 0L
+    private var pulse: ObjectAnimator? = null
     private lateinit var wake: TextView
     private lateinit var source: TextView
     private lateinit var now: TextView
@@ -90,6 +97,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var skipCard: LinearLayout
     private lateinit var shLanguage: Button
     private lateinit var tryShow: Button
+    private lateinit var elsewhere: Button
     private var shListed: Any? = null
     private lateinit var talk: Talk
     private val hear = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -126,13 +134,31 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         visible = true
         Shows.warmUp()
+        join()
+    }
+
+    /** Gets hold of the player, and then does what you tapped meanwhile. */
+    private fun join() {
+        if (joining || controller != null) return
+        joining = true
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
-        future.addListener({ controller = runCatching { future.get() }.getOrNull(); render() }, MoreExecutors.directExecutor())
+        future.addListener({
+            joining = false
+            if (!visible) { MediaController.releaseFuture(future); return@addListener }
+            controller = runCatching { future.get() }.getOrNull()
+            controller?.addListener(object : Player.Listener { override fun onEvents(player: Player, events: Player.Events) = render() })
+            val play = wanted
+            wanted = null
+            if (controller == null && play != null) Dj.log("The player didn't start, try again.") else play?.invoke()
+            render()
+        }, MoreExecutors.directExecutor())
     }
 
     override fun onStop() {
         visible = false
+        wanted = null
+        pulse(null)
         controller?.release()
         controller = null
         super.onStop()
@@ -178,18 +204,23 @@ class MainActivity : ComponentActivity() {
         val st = Dj.state.value
         val c = controller
         val playing = c?.playWhenReady == true && st.mode != Dj.Mode.OFF
+        val tuning = tuningIn()
+        val waiting = tuning || st.waking
         if (tab() == "live") {
             val yours = st.mode == Dj.Mode.SPOTIFY
-            say(if (yours) "Your Spotify" else "${Channels.current.name} live", yours, if (st.mode == Dj.Mode.OFF) "Psst. Tap play to wake us up."
+            if (st.waking) say("Your Spotify", true, slowly("Waking Spotify…", "Spotify is slow to wake up. Still trying…"))
+            else if (tuning) say("${Channels.current.name} live", false, slowly("Finding ${Channels.current.name}…", "Still looking for ${Channels.current.name}. Weak signal?"))
+            else say(if (yours) "Your Spotify" else "${Channels.current.name} live", yours, if (st.mode == Dj.Mode.OFF) "Psst. Tap play to wake us up."
                 else if (st.nowPlaying == "${Channels.current.name} live") "On the air" else st.nowPlaying)
             scene.show(when {
+                waiting -> Birds.LISTENING
                 yours -> Birds.DANCING
                 !playing -> Birds.ASLEEP
                 st.songOn -> Birds.SULKING
                 else -> Birds.CHATTING
-            }, if (yours) Sky.AURORA else Sky.at(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)), bigSun = false)
+            }, if (yours && !waiting) Sky.AURORA else Sky.at(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)), bigSun = false)
         }
-        when (st.mode) {
+        if (st.waking) busy(skip, "Getting your music…") else if (tuning && st.mode == Dj.Mode.OFF) busy(skip, "Connecting…") else when (st.mode) {
             Dj.Mode.OFF -> { skip.show("Play ${Channels.current.name}"); tint(skip, Look.BUTTER, Look.INK) }
             Dj.Mode.P3 -> { skip.show("Skip song"); tint(skip, Look.BUTTER, Look.INK) }
             Dj.Mode.SPOTIFY -> if (st.manual || st.returnAtMs == 0L) { skip.show("Back to ${Channels.current.name}"); tint(skip, Look.CORAL, Look.INK) } else {
@@ -199,8 +230,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         channel.show("Channel: ${Channels.current.name}")
-        playStop.show(if (playing) "Stop" else "Play")
-        playStop.visibility = if (st.mode == Dj.Mode.OFF) View.GONE else View.VISIBLE      // the big button is Play then
+        playStop.show(if (playing || tuning) "Stop" else "Play")
+        playStop.visibility = if (st.mode == Dj.Mode.OFF && !tuning) View.GONE else View.VISIBLE      // the big button is Play then
+        nextSong.show(if (st.waking) "Never mind, stay on ${Channels.current.name}" else "Next Spotify song")
         nextSong.visibility = if (st.mode == Dj.Mode.SPOTIFY) View.VISIBLE else View.GONE
         connect.show(if (Spotify.loggedIn) "Spotify connected (tap to reconnect)" else "Connect Spotify")
         skipped.show("Songs you've skipped: ${Skips.songs.size}")
@@ -211,8 +243,58 @@ class MainActivity : ComponentActivity() {
         logView.show(st.log.joinToString("\n"))
         renderForfra()
         renderShows()
+        renderElsewhere()
+        if (!waiting && !ffWaiting()) waitingSince = 0
+        pulse(if (!visible) null else if (tab() == "live" && (st.waking || tuning && st.mode == Dj.Mode.OFF)) skip else if (tab() == "forfra" && ffWaiting()) ffBig else null)
         title.setTextColor(if (scene.dark) Look.CREAM else Look.INK)
         barIcons()
+    }
+
+    /** Play was pressed and the radio isn't heard yet: the player is still starting, or DR hasn't sent any sound. */
+    private fun tuningIn(): Boolean {
+        if (wanted != null) return tab() == "live"
+        val c = controller ?: return false
+        val st = Dj.state.value
+        return c.playWhenReady && st.mode != Dj.Mode.SPOTIFY && !Forfra.active && !Shows.active &&
+            Channels.byId(c.currentMediaItem?.mediaId) != null && (st.mode == Dj.Mode.OFF || c.playbackState != Player.STATE_READY)
+    }
+
+    private fun ffWaiting() = Forfra.state.value.let { it.starting || it.waking }
+
+    /** Something is on its way: say so, and after a while say that it's still trying. */
+    private fun slowly(first: String, later: String): String {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (waitingSince == 0L) waitingSince = now
+        return if (now - waitingSince < 8000) first else later
+    }
+
+    /** The big button while it works on what you asked for. */
+    private fun busy(b: Button, label: String) { b.show(label); tint(b, Look.STONE, Look.CREAM) }
+
+    private fun pulse(b: Button?) {
+        if (pulse?.target === b) return
+        pulse?.let { (it.target as? View)?.alpha = 1f; it.cancel() }
+        pulse = b?.let { ObjectAnimator.ofFloat(it, View.ALPHA, 1f, 0.6f).apply { duration = 700; repeatCount = ObjectAnimator.INFINITE; repeatMode = ObjectAnimator.REVERSE; start() } }
+    }
+
+    /** Looking at another tab doesn't stop the sound, so this says what's still on and takes you back to it. */
+    private fun renderElsewhere() {
+        val st = Dj.state.value
+        val ff = Forfra.state.value
+        val e = Shows.state.value.episode
+        val on = controller?.playWhenReady == true
+        val coming = controller?.takeIf { it.playWhenReady && it.playbackState != Player.STATE_READY }?.currentMediaItem?.takeIf { it.mediaId.startsWith(Shows.PREFIX) }
+        val (where, what) = when {
+            coming != null -> "" to "Getting ${coming.mediaMetadata.title} from DR…"
+            e != null -> "shows" to Shows.showOf(e).title
+            ff.mode == Forfra.Mode.SPOTIFY || st.mode == Dj.Mode.SPOTIFY -> (if (Forfra.active) "forfra" else "live") to "Your Spotify"
+            Forfra.active -> "forfra" to "This morning's show"
+            st.mode != Dj.Mode.OFF -> "live" to "${Channels.current.name} live"
+            else -> null to ""
+        }
+        elsewhere.visibility = if (where == null || where == tab()) View.GONE else View.VISIBLE
+        elsewhere.show(if (where == "") what else (if (on) "Still on: " else "Paused: ") + what)
+        elsewhere.tag = where
     }
 
     /** What the birds say: whose sound it is, and what's on. */
@@ -230,12 +312,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun tab(): String = Spotify.pref("tab") ?: "live"
+    /** Only looks. The sound changes when you press play on something else. */
     private fun showTab(t: String) {
         Spotify.setPref("tab", t)
         if (t == "shows" && !Shows.greeted) { browse(TASTE); return }
-        if (t != "shows" && Shows.active) Shows.stop()
-        if (t == "forfra" && Dj.state.value.mode != Dj.Mode.OFF) controller?.stop()
-        if (t == "live" && Forfra.active) Forfra.stop()
         render()
     }
 
@@ -252,13 +332,20 @@ class MainActivity : ComponentActivity() {
             b.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(if (on) Look.BUTTER else Look.SOFT)
         }
         val st = Forfra.state.value
-        when (st.mode) {
+        if (st.starting) {
+            if (ff) say("Go' morgen P3 from the start", false, slowly("Finding this morning's show…", "Still looking for the show. Weak signal?"))
+            busy(ffBig, "Getting the show…")
+        } else if (st.waking) {
+            if (ff) say("Your Spotify", true, slowly("Waking Spotify…", "Spotify is slow to wake up. Still trying…"))
+            busy(ffBig, "Getting your music…")
+        } else when (st.mode) {
             Forfra.Mode.OFF -> {
                 if (ff) say("Go' morgen P3 from the start", false, if (st.songsToday >= 0) "Today's list: ${st.songsToday} P3 songs" + (if (Forfra.autoSwap()) " swapped for yours" else ", press back to swap one for yours") else "No song list for today yet")
                 ffBig.show("Play from ${Forfra.startAt()}"); tint(ffBig, Look.BUTTER, Look.INK)
             }
             Forfra.Mode.SHOW -> {
-                if (ff) say("P3 · the show", false, st.text)
+                val loading = controller?.let { it.playWhenReady && it.playbackState == Player.STATE_BUFFERING } == true
+                if (ff) say("P3 · the show", false, if (loading) "Finding the spot…" else st.text)
                 ffBig.show("Skip to my music"); tint(ffBig, Look.BUTTER, Look.INK)
             }
             Forfra.Mode.SPOTIFY -> {
@@ -267,13 +354,14 @@ class MainActivity : ComponentActivity() {
                 ffBig.show("Back to the show (%d:%02d)".format(left / 60, left % 60)); tint(ffBig, Look.CORAL, Look.INK)
             }
         }
-        if (ff) scene.show(when (st.mode) {
+        if (ff) scene.show(if (ffWaiting()) Birds.LISTENING else when (st.mode) {
             Forfra.Mode.OFF -> Birds.ASLEEP
             Forfra.Mode.SHOW -> if (st.songOn) Birds.SULKING else Birds.CHATTING
             Forfra.Mode.SPOTIFY -> Birds.DANCING
-        }, if (st.mode == Forfra.Mode.SPOTIFY) Sky.AURORA else Sky.DAWN, bigSun = true)
+        }, if (st.mode == Forfra.Mode.SPOTIFY && !st.waking) Sky.AURORA else Sky.DAWN, bigSun = true)
+        ffP3.show(if (st.waking) "Never mind, stay with the show" else "Hear P3's song instead")
         ffP3.visibility = if (st.mode == Forfra.Mode.SPOTIFY) View.VISIBLE else View.GONE
-        ffStop.visibility = if (st.mode == Forfra.Mode.OFF) View.GONE else View.VISIBLE
+        ffStop.visibility = if (st.mode == Forfra.Mode.OFF && !st.starting) View.GONE else View.VISIBLE
         ffLead.show("Switching ${Forfra.lead()} s early")
     }
 
@@ -317,7 +405,7 @@ class MainActivity : ComponentActivity() {
 
     /** Goes through the player's own connection, so Android keeps it running with the screen off. */
     private fun playShow(e: Episode) {
-        val c = controller ?: return
+        val c = controller ?: run { wanted = { playShow(e) }; join(); return }
         talk.quiet()
         Spotify.setPref("tab", "shows")
         if (Shows.state.value.episode?.key != e.key) c.setMediaItem(Shows.item(e))
@@ -343,7 +431,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val r = Shows.ask(text)
             talk.say(r.text) {
-                if (r.radio != null) { showTab("live"); play(r.radio) } else r.play?.let { playShow(it) }
+                if (r.radio != null) { play(r.radio); showTab("live") } else r.play?.let { playShow(it) }
             }
         }
     }
@@ -472,8 +560,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun play(ch: Channel = Channels.current) {
-        val c = controller ?: return
-        if (Forfra.active) Forfra.stop()
+        val c = controller ?: run { wanted = { play(ch) }; join(); render(); return }
+        Forfra.stop()
         Channels.current = ch
         if (c.currentMediaItem?.mediaId != ch.id) c.setMediaItem(ch.item())
         c.play()
@@ -560,14 +648,14 @@ class MainActivity : ComponentActivity() {
 
     private fun buildForfra(col: LinearLayout) {
         ffBig = big("Play from 06:00") {
-            when (Forfra.state.value.mode) {
+            if (!ffWaiting()) when (Forfra.state.value.mode) {
                 Forfra.Mode.OFF -> { Spotify.setPref("ffStartAt", ffStartAt.text.toString().trim().ifEmpty { "06:00" }); Forfra.start() }
                 Forfra.Mode.SHOW -> Forfra.skipNow()
                 Forfra.Mode.SPOTIFY -> Forfra.backToShow()
             }
         }
         col.addView(ffBig)
-        ffP3 = button("Hear P3's song instead") { Forfra.hearP3Song() }
+        ffP3 = button("Hear P3's song instead") { if (Forfra.state.value.waking) Forfra.neverMind() else Forfra.hearP3Song() }
         col.addView(ffP3, wide(10))
         col.addView(sideBySide(button("−30 s") { Forfra.seek(-30) }, button("+30 s") { Forfra.seek(30) }, button("Next song") { Forfra.next() }), wide(10))
         ffStop = button("Stop") { Forfra.stop() }
@@ -648,7 +736,8 @@ class MainActivity : ComponentActivity() {
 
     private fun buildLive(col: LinearLayout) {
         skip = big("Play") {
-            when (Dj.state.value.mode) {
+            // A second tap while it's connecting is impatience, not a change of mind. There's a button for that.
+            if (!Dj.state.value.waking && !(tuningIn() && Dj.state.value.mode == Dj.Mode.OFF)) when (Dj.state.value.mode) {
                 Dj.Mode.OFF -> play()
                 Dj.Mode.P3 -> Dj.skip()
                 Dj.Mode.SPOTIFY -> Dj.back("You went back to ${Channels.current.name}.")
@@ -656,7 +745,7 @@ class MainActivity : ComponentActivity() {
         }
         col.addView(skip)
         nextSong = button("Next Spotify song", Look.MINT, Look.INK) {
-            lifecycleScope.launch {
+            if (Dj.state.value.waking) Dj.back("Never mind, staying on ${Channels.current.name}.") else lifecycleScope.launch {
                 runCatching { Spotify.api("POST", "/me/player/next") }
                     .onSuccess { Dj.log("Next song on Spotify.") }
                     .onFailure { Dj.log("Couldn't skip on Spotify: ${it.message}") }
@@ -665,8 +754,9 @@ class MainActivity : ComponentActivity() {
         col.addView(nextSong, wide(10))
         channel = button("Channel") { pickChannel() }
         playStop = button("Play") {
-            val c = controller ?: return@button
-            if (c.playWhenReady && Dj.state.value.mode != Dj.Mode.OFF) { c.stop(); Dj.onStopped() } else play()
+            val c = controller
+            if (wanted != null) { wanted = null; render() }
+            else if (c != null && c.playWhenReady && (tuningIn() || Dj.state.value.mode != Dj.Mode.OFF)) { c.stop(); Dj.onStopped() } else play()
         }
         col.addView(sideBySide(playStop, channel).apply {
             // The gap belongs to Stop, so it goes away with it.
@@ -773,6 +863,9 @@ class MainActivity : ComponentActivity() {
         }
         strip = View(this).apply { setBackgroundColor(Look.GROUND); alpha = 0f }
         val tabs = buildTabs()
+        elsewhere = button("", Look.CARD) { (elsewhere.tag as? String)?.let { if (it == "") scroll.smoothScrollTo(0, 0) else showTab(it) } }.apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; visibility = View.GONE
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Look.WELL)
@@ -780,6 +873,7 @@ class MainActivity : ComponentActivity() {
                 addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
                 addView(strip, FrameLayout.LayoutParams(MATCH_PARENT, 0))
             }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(elsewhere, wide().apply { leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(6) })
             addView(tabs, wide())
         }
         // The sky goes up under the clock; everything else keeps clear of the phone's own bars.

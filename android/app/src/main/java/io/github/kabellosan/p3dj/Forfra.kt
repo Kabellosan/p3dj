@@ -56,7 +56,11 @@ object Forfra {
     data class State(val mode: Mode = Mode.OFF, val text: String = "", val song: FfSong? = null,
                      val returnAt: Double = 0.0, val songsToday: Int = -1,
                      /** The show is in one of P3's songs right now. */
-                     val songOn: Boolean = false)
+                     val songOn: Boolean = false,
+                     /** You pressed play and the show is being found. What was on before plays until it's ready. */
+                     val starting: Boolean = false,
+                     /** Spotify has been asked for your music, but it isn't on yet. */
+                     val waking: Boolean = false)
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
@@ -79,6 +83,7 @@ object Forfra {
     private var loop: Job? = null
     private var busy = false
     private var swapJob: Job? = null
+    private var startJob: Job? = null
     private var spotifyName: String? = null
     private var skipTitle: String? = null       // the P3 song that this swap put on, or took from, your skip list
     private val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
@@ -169,14 +174,25 @@ object Forfra {
     private fun listMayGrow(t: Double) = if (fromAudio) t > audioUntil - 240 else songs.lastOrNull().let { it == null || it.end == null || t > it.start }
 
     // ---------- Controls ----------
-    fun start() = scope.launch {
+    fun start() {
+        if (startJob?.isActive == true) return
+        _state.value = _state.value.copy(starting = true)
+        startJob = scope.launch {
+            open()
+            _state.value = _state.value.copy(starting = false)
+        }
+    }
+
+    private suspend fun open() {
         try {
-            Dj.stopLive()
             anchorSeq = 0            // read DR's clock afresh each time
             loadLog(true)
             val (h, m) = startAt().split(":").map { it.trim().toInt() }
             val start = ZonedDateTime.of(LocalDate.now(CPH), LocalTime.of(h, m), CPH).toEpochSecond().toDouble()
-            if (start > liveEdge()) { Dj.log("That time hasn't happened yet today."); return@launch }
+            if (start > liveEdge()) { Dj.log("That time hasn't happened yet today."); return }
+            loadAnchor()
+            // Only now does whatever was playing make way.
+            Dj.stopLive()
             handled.clear(); onAir = null
             Dj.log(when {
                 _state.value.songsToday < 0 -> "No song list for today yet (it's made on weekday mornings from 05:55). P3's songs play, back still brings your music."
@@ -193,10 +209,13 @@ object Forfra {
                     delay(500)
                 }
             }
+        } catch (e: CancellationException) { throw e
         } catch (e: Exception) { Dj.log(e.message ?: "Couldn't start Forfra"); stop() }
     }
 
     fun stop() {
+        startJob?.cancel()
+        _state.value = _state.value.copy(starting = false)
         if (!active) return
         loop?.cancel(); loop = null
         swapJob?.cancel()
@@ -215,6 +234,7 @@ object Forfra {
         Dj.keepCpuOn(false)
         if (pause && _state.value.mode == Mode.SPOTIFY) Dj.pauseSpotify()
         busy = false
+        _state.value = _state.value.copy(waking = false)
     }
 
     /** Car / headphones "next": during your song = next Spotify song, during the show = your music now. */
@@ -250,6 +270,17 @@ object Forfra {
     }
     private fun endOf(s: FfSong) = (if (s.title == MANUAL) s.end else SongList.again(songs, s)?.end ?: s.end) ?: showTime()
     fun hearP3Song() { val s = _state.value.song ?: return; skipTitle?.let(Skips::forget); scope.launch { back(s.start, "Playing P3's song after all.") } }
+
+    /** You changed your mind before your music started: the show just gets its volume back. */
+    fun neverMind() {
+        if (!_state.value.waking) return
+        swapJob?.cancel()
+        endSpotify(pause = true)
+        player?.let { it.volume = 1f; it.setAudioAttributes(attrs, true) }
+        _state.value = _state.value.copy(mode = Mode.SHOW, song = null)
+        Dj.log("Never mind, staying with the show.")
+        set(Mode.SHOW)
+    }
 
     /** Pause pressed on Radio DJ itself while your music plays: all quiet, and play brings the hosts. */
     fun pausedByYou() {
@@ -305,7 +336,7 @@ object Forfra {
         // Keep the show streaming silently (keeps the app alive) without fighting Spotify for audio.
         p.setAudioAttributes(attrs, false)
         p.volume = 0.25f
-        _state.value = _state.value.copy(mode = Mode.SPOTIFY, song = s, returnAt = now() + 180)
+        _state.value = _state.value.copy(mode = Mode.SPOTIFY, song = s, returnAt = now() + 180, waking = true)
         swapJob?.cancel()
         swapJob = scope.launch {
             try {
@@ -325,7 +356,9 @@ object Forfra {
                     onGivenUp = { Dj.log("Paused for 15 minutes, stopping."); stop() },
                 )
                 busy = false
+                _state.value = _state.value.copy(waking = false)
             } catch (e: CancellationException) {
+                if (_state.value.mode != Mode.SPOTIFY) Dj.pauseSpotify()     // the call to start it may have got through after all
                 throw e
             } catch (e: Exception) {
                 Dj.log(e.message ?: "Couldn't start Spotify")
