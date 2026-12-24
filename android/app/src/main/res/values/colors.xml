@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="icon_background">#111111</color>
+    <color name="icon_background">#F7A07E</color>
+    <!-- The hill everything lives in. Kept in step with Look.kt. -->
+    <color name="ground">#12343B</color>
+    <color name="card">#1C464D</color>
+    <color name="cream">#FFF3DC</color>
+    <color name="butter">#FFCB52</color>
 </resources>
