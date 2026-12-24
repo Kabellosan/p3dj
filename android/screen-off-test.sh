@@ -32,6 +32,8 @@ START=$(TZ=Europe/Copenhagen date -d '-30 minutes' +%H:%M)
 adb shell "run-as $PKG sh -c 'mkdir -p shared_prefs && cat > shared_prefs/p3dj.xml'" <<X
 <?xml version="1.0" encoding="utf-8"?><map><string name="ffStartAt">$START</string></map>
 X
+# On a slow start the emulator's own home screen hangs, and Android's box about it then covers the app.
+adb shell settings put global hide_error_dialogs 1
 adb logcat -c
 adb shell am start -W -n $PKG/io.github.kabellosan.p3dj.MainActivity || fail "launch"
 sleep 5; shot 1-start
@@ -89,4 +91,5 @@ adb shell input keyevent KEYCODE_SLEEP; sleep 60
 playing || fail "Forfra stopped with the screen off"
 adb logcat -d -s AndroidRuntime | grep -q FATAL && fail "crashed"
 adb logcat -d > out/logcat.txt; adb logcat -d -s P3DJ | tail -40
+grep -q "ANR in $PKG" out/logcat.txt && fail "Radio DJ stopped responding"
 echo "ALL PASSED"

@@ -32,6 +32,8 @@ for _ in $(seq 40); do adb shell ping -c1 -W1 api.dr.dk >/dev/null 2>&1 && break
 adb install -r "$APK" && adb install -r "$TESTS" || fail "install"
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS
 
+# On a slow start the emulator's own home screen hangs, and Android's box about it then covers the app.
+adb shell settings put global hide_error_dialogs 1
 echo "== DR's real feeds"
 prefs ''
 adb logcat -c; adb shell am start -W -n $PKG/io.github.kabellosan.p3dj.MainActivity >/dev/null || fail "launch"; sleep 3
@@ -93,4 +95,5 @@ adb shell input keyevent BACK; sleep 2; shot 9-live
 [ -n "$(find_text "Songs you've skipped: 1")" ] || fail "the count didn't change"
 said "FATAL EXCEPTION" && fail "crashed"
 adb logcat -d > out/logcat.txt; log | tail -40
+grep -q "ANR in $PKG" out/logcat.txt && fail "Radio DJ stopped responding"
 echo "ALL PASSED"
