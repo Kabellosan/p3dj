@@ -136,6 +136,43 @@ class ShowsTest {
         t.left(s, e, 1800, 1800, true)
         assertEquals(once, t.likes(s), 0.0)
     }
+    @Test fun moreLikeThisCountsOnceAndCanBeUndone() {
+        var at = now
+        val t = Taste(clock = { at }); val s = show("prompt")
+        t.finished(s, feeds["prompt"]!![0]); val before = t.likes(s)
+        t.more(s); val once = t.likes(s)
+        assertTrue(once > before && t.wantsMore(s))
+        repeat(5) { t.more(s) }
+        assertEquals(once, t.likes(s), 0.0)
+        val saved = Taste(t.toJson()) { now }
+        assertTrue(saved.wantsMore(s)); saved.more(s)
+        assertEquals("also after a restart", once, saved.likes(s), 1e-9)
+        t.undoMore(s)
+        assertFalse(t.wantsMore(s))
+        assertEquals(before, t.likes(s), 1e-9)
+        // Undone later, when it has half faded, it still leaves nothing behind.
+        val u = Taste(clock = { at }); u.more(s); at += 30 * day; u.undoMore(s)
+        assertTrue(u.learned(shows).isEmpty()); assertFalse(u.tried(s))
+        // And after a long while you can ask again.
+        t.more(s); at += 60 * day
+        assertFalse(t.wantsMore(s))
+    }
+    @Test fun notForMeOverrulesMoreLikeThis() {
+        val t = Taste(clock = { now }); val s = show("prompt")
+        t.more(s); t.notForMe(s, feeds["prompt"]!![0])
+        assertFalse(t.wantsMore(s)); assertTrue(t.likesShow(s) < -0.5)
+    }
+    /** What Captain's phone had after six taps on "More like this", when each of them still counted. */
+    @Test fun repeatedTapsFromBeforeAreSetBackToOne() {
+        fun old(plus: Double) = """{"shows":{"prompt":[$plus,0,$now],"kup":[1,0,$now]},"moods":{"TECH":[${plus / 2},0,$now],"DEEP":[${plus / 2 + 0.5},0,$now],"CRIME":[0.5,0,$now]}}"""
+        val fixed = Taste(old(13.0)) { now }
+        val right = Taste(clock = { now }).apply { finished(show("prompt"), feeds["prompt"]!![0]); more(show("prompt")); finished(show("kup"), feeds["kup"]!![0]) }
+        for (s in listOf("prompt", "kup")) assertEquals(right.likesShow(show(s)), fixed.likesShow(show(s)), 1e-9)
+        for (m in listOf(Mood.TECH, Mood.DEEP, Mood.CRIME)) assertEquals(right.likesMood(m), fixed.likesMood(m), 1e-9)
+        assertTrue(fixed.wantsMore(show("prompt")))
+        assertEquals("only once", fixed.likes(show("prompt")), Taste(fixed.toJson()) { now }.likes(show("prompt")), 1e-9)
+        assertFalse("an ordinary profile is left alone", Taste(old(3.0)) { now }.wantsMore(show("prompt")))
+    }
     private fun binge(t: Taste, slug: String, n: Int) = (100 until 100 + n).forEach { t.finished(show(slug), ep(slug, it)) }
     private fun lead(p: Pick) = p.show.moods.first()
 

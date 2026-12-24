@@ -95,7 +95,16 @@ object Shows {
     fun learned() = taste.learned(Catalogue.shows)
     fun forget(l: Taste.Learned) { taste.forget(l); save(); refresh() }
     fun forget() { taste.forget(); save(); refresh() }
-    fun moreLikeThis() { val e = _state.value.episode ?: return; taste.more(showOf(e)); save(); Dj.log("More like ${showOf(e).title}."); refresh() }
+    fun wantsMore(e: Episode) = taste.wantsMore(showOf(e))
+    /** Counts once per show. Tapping again takes it back. */
+    fun moreLikeThis() {
+        val show = showOf(_state.value.episode ?: return)
+        val undo = taste.wantsMore(show)
+        if (undo) taste.undoMore(show) else taste.more(show)
+        save()
+        Dj.tell(if (undo) "Undone. ${show.title} counts as before." else "OK, more like ${show.title}. Tap again to undo.")
+        refresh()
+    }
     /** The switch for all learning. Your yays and nays still count when it's off. */
     var learnAtAll: Boolean
         get() = prefs.getBoolean("learn", true)
@@ -220,7 +229,8 @@ object Shows {
     fun next() {
         val e = _state.value.episode ?: return
         turnedDown += e.key
-        playPick("You wanted something else.")
+        Dj.log("You wanted something else.")
+        playPick { "Something else: ${it.show.title}." }
     }
 
     fun notForMe() {
@@ -228,29 +238,37 @@ object Shows {
         taste.notForMe(showOf(e), e); save()
         turnedDown += e.key
         Dj.log("OK, less ${showOf(e).title}.")
-        playPick(null)
+        playPick { "OK, less ${showOf(e).title}. Here's ${it.show.title} instead." }
     }
 
     fun ended() {
         val e = _state.value.episode ?: return
         taste.finished(showOf(e), e, _state.value.learning); save()
         val part = Picker.following(e, episodes(showOf(e)), taste)
-        if (part != null) { Dj.log("On to the next part."); play(part) } else playPick("That was the end, here's another one.")
+        if (part != null) { Dj.log("On to the next part."); play(part) } else {
+            Dj.log("That was the end, here's another one.")
+            playPick { "That was the end. Here's ${it.show.title}." }
+        }
     }
 
-    private fun playPick(why: String?) {
+    private fun playPick(say: (Pick) -> String) {
         refresh()
-        val p = _state.value.picks.firstOrNull() ?: run { Dj.log("No more DR shows to suggest right now."); stop(); return }
-        why?.let { Dj.log(it) }
+        val p = _state.value.picks.firstOrNull() ?: run { Dj.tell("No more DR shows to suggest right now."); stop(); return }
+        Dj.note(say(p))
         play(p.episode)
     }
 
-    fun seek(seconds: Int) { player?.let { it.seekTo((it.currentPosition + seconds * 1000L).coerceAtLeast(0)) } }
+    fun seek(seconds: Int) {
+        val p = player ?: return
+        val to = (p.currentPosition + seconds * 1000L).coerceAtLeast(0)
+        p.seekTo(to)
+        Dj.note((if (seconds < 0) "${-seconds} s back" else "$seconds s ahead") + ", now at " + android.text.format.DateUtils.formatElapsedTime(to / 1000))
+    }
 
     /** DR refused the audio file. Trying again won't help. */
     fun refused(code: Int) {
         val e = _state.value.episode ?: return
-        Dj.log(if (code == 403) "DR wouldn't play ${e.title}. DR's shows can only be played in Denmark." else "DR couldn't find the sound for ${e.title} (HTTP $code).")
+        Dj.tell(if (code == 403) "DR wouldn't play ${e.title}. DR's shows can only be played in Denmark." else "DR couldn't find the sound for ${e.title} (HTTP $code).")
         _state.value = _state.value.copy(answer = if (code == 403) "DR's shows can only be played in Denmark." else "That episode is missing at DR.")
         stop()
     }

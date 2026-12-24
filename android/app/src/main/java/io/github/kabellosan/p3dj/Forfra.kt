@@ -98,7 +98,9 @@ object Forfra {
     private fun icyLead() = Spotify.pref("ffIcyLead")?.toIntOrNull() ?: 15
     fun lead(): Int = if (fromAudio) audioLead() else icyLead()
     fun autoSwap(): Boolean = Spotify.pref("ffAuto") == "1"
-    fun startAt(): String = Spotify.pref("ffStartAt") ?: "06:00"
+    fun startAt(): String = Spotify.pref("ffStartAt")?.let(::clock) ?: "06:00"
+    /** "6.30" and "06:30" are both half past six. Null if it isn't a time. */
+    fun clock(s: String): String? = Regex("""([01]?\d|2[0-3])[:.]([0-5]\d)""").matchEntire(s.trim())?.destructured?.let { (h, m) -> h.padStart(2, '0') + ":" + m }
     fun fit(): Boolean = Spotify.pref("ffFit") != "0"
 
     // ---------- DR's stream ----------
@@ -189,7 +191,7 @@ object Forfra {
             loadLog(true)
             val (h, m) = startAt().split(":").map { it.trim().toInt() }
             val start = ZonedDateTime.of(LocalDate.now(CPH), LocalTime.of(h, m), CPH).toEpochSecond().toDouble()
-            if (start > liveEdge()) { Dj.log("That time hasn't happened yet today."); return }
+            if (start > liveEdge()) { Dj.tell("It isn't ${startAt()} yet, so there's nothing to play from there."); return }
             loadAnchor()
             // Only now does whatever was playing make way.
             Dj.stopLive()
@@ -210,7 +212,7 @@ object Forfra {
                 }
             }
         } catch (e: CancellationException) { throw e
-        } catch (e: Exception) { Dj.log(e.message ?: "Couldn't start Forfra"); stop() }
+        } catch (e: Exception) { Dj.tell(e.message ?: "Couldn't start Forfra"); stop() }
     }
 
     fun stop() {
@@ -240,7 +242,7 @@ object Forfra {
     /** Car / headphones "next": during your song = next Spotify song, during the show = your music now. */
     fun next() {
         when (_state.value.mode) {
-            Mode.SPOTIFY -> scope.launch { runCatching { Spotify.api("POST", "/me/player/next") } }
+            Mode.SPOTIFY -> Dj.nextOnSpotify()
             Mode.SHOW -> skipNow()
             else -> {}
         }
@@ -255,7 +257,7 @@ object Forfra {
      */
     fun skipNow() {
         if (_state.value.mode != Mode.SHOW || busy) return
-        if (!Spotify.loggedIn) { Dj.log("Connect Spotify first."); return }
+        if (!Spotify.loggedIn) { Dj.tell(Dj.CONNECT_FIRST); return }
         val t = showTime()
         val s = songAt(t)
         val title = s?.takeIf { it.sure && it.title != SongList.UNNAMED }?.title
@@ -290,12 +292,19 @@ object Forfra {
         scope.launch { back(to, "Paused.", play = false) }
     }
     fun seek(d: Int) {
+        if (_state.value.mode == Mode.SPOTIFY) Dj.note("Your music is on. Go back to the show first.")
         if (_state.value.mode != Mode.SHOW) return
         val t = showTime() + d
+        Dj.note(if (d > 0 && t > liveEdge() - 10) "You've caught up with live, so that's as far as it goes." else if (d < 0) "${-d} s back" else "$d s ahead")
         if (d < 0) songs.filter { it.start >= t - 1 }.forEach { handled.remove(it.key) }
         scope.launch { playFrom(t) }
     }
-    fun nudge(d: Int) { Spotify.setPref(if (fromAudio) "ffAudioLead" else "ffIcyLead", (lead() + d).coerceIn(-10, 30).toString()); scope.launch { loadLog(true) } }
+    fun nudge(d: Int) {
+        val to = (lead() + d).coerceIn(-10, 30)
+        if (to == lead()) { Dj.note(if (d > 0) "That's as early as it goes." else "That's as late as it goes."); return }
+        Spotify.setPref(if (fromAudio) "ffAudioLead" else "ffIcyLead", to.toString())
+        scope.launch { loadLog(true) }
+    }
 
     // ---------- Swapping ----------
     private suspend fun tick() {
@@ -361,7 +370,7 @@ object Forfra {
                 if (_state.value.mode != Mode.SPOTIFY) Dj.pauseSpotify()     // the call to start it may have got through after all
                 throw e
             } catch (e: Exception) {
-                Dj.log(e.message ?: "Couldn't start Spotify")
+                Dj.tell(e.message ?: "Couldn't start Spotify")
                 endSpotify(pause = false)
                 p.volume = 1f; p.setAudioAttributes(attrs, true)
                 _state.value = _state.value.copy(mode = Mode.SHOW, song = null)
