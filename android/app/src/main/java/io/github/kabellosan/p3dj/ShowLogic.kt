@@ -117,6 +117,7 @@ object Feed {
  * - Skipping only counts against that one show, never against its topic, so no topic sinks out of sight.
  * - A nay to a topic makes it rare, not gone.
  * - You can keep a listen out of it altogether.
+ * - Asking for more like a show counts once, however often you tap, and can be taken back.
  */
 class Taste(json: String? = null, private val clock: () -> Long = System::currentTimeMillis) {
     /** Evidence for and against, as it stood at [at]. */
@@ -128,6 +129,7 @@ class Taste(json: String? = null, private val clock: () -> Long = System::curren
     private val spots = mutableMapOf<String, Int>()             // unfinished episodes: seconds in
     private val done = LinkedHashSet<String>()                  // finished or turned down
     private val lately = ArrayDeque<String>()                   // the last few shows you played
+    private val asked = mutableMapOf<String, Long>()            // shows you asked for more like, and when
 
     init {
         json?.let { runCatching { JSONObject(it) }.getOrNull() }?.let { j ->
@@ -138,6 +140,7 @@ class Taste(json: String? = null, private val clock: () -> Long = System::curren
             j.optJSONObject("spots")?.let { o -> o.keys().forEach { spots[it] = o.getInt(it) } }
             fun strings(name: String) = j.optJSONArray(name)?.let { a -> (0 until a.length()).map(a::getString) }.orEmpty()
             done += strings("done"); lately += strings("lately")
+            j.optJSONObject("asked")?.let { o -> o.keys().forEach { asked[it] = o.getLong(it) } } ?: countTapsOnce()
             j.optJSONObject("said")?.let { o -> Mood.entries.forEach { if (o.has(it.name)) said[it] = o.getBoolean(it.name) } }
         }
     }
@@ -146,6 +149,7 @@ class Taste(json: String? = null, private val clock: () -> Long = System::curren
         fun out(w: Map<String, Weight>) = JSONObject().also { o -> w.forEach { (k, v) -> o.put(k, JSONArray().put(v.plus).put(v.minus).put(v.at)) } }
         return JSONObject().put("shows", out(shows)).put("moods", out(moods)).put("spots", JSONObject(spots as Map<*, *>))
             .put("done", JSONArray(done.toList().takeLast(3000))).put("lately", JSONArray(lately.toList()))
+            .put("asked", JSONObject(asked as Map<*, *>))
             .put("said", JSONObject(said.mapKeys { it.key.name } as Map<*, *>)).toString()
     }
 
@@ -155,6 +159,29 @@ class Taste(json: String? = null, private val clock: () -> Long = System::curren
     private fun Weight.add(plus: Double, minus: Double) {
         val f = fade(this)
         this.plus = this.plus * f + plus; this.minus = this.minus * f + minus; at = clock()
+    }
+
+    /** Takes back up to [plus] of the evidence for it. */
+    private fun MutableMap<String, Weight>.takeBack(key: String, plus: Double) {
+        val w = this[key] ?: return
+        w.add(-plus, 0.0)
+        w.plus = w.plus.coerceAtLeast(0.0)
+        if (w.plus < 1e-6 && w.minus < 1e-6) remove(key)
+    }
+
+    /**
+     * Until 24 December 2026 every tap on "More like this" counted, and nothing on the screen said that it had.
+     * Profiles from then have no "asked". A show that far up got there by tapping, so it's set back to one tap and one episode.
+     */
+    private fun countTapsOnce() {
+        for ((slug, w) in shows.toMap()) {
+            val extra = w.plus - (MORE + 1)
+            if (w.plus <= 8) continue
+            asked[slug] = w.at
+            val now = extra * fade(w)
+            shows.takeBack(slug, now)
+            Catalogue.bySlug[slug]?.moods?.forEach { moods.takeBack(it.name, now / 2) }
+        }
     }
 
     fun tried(show: Show) = show.slug in shows
@@ -171,7 +198,21 @@ class Taste(json: String? = null, private val clock: () -> Long = System::curren
     /** Your own yay (true), nay (false) or no opinion (null) on a topic. */
     fun said(m: Mood): Boolean? = said[m]
     fun say(m: Mood, yay: Boolean?) { if (yay == null) said -= m else said[m] = yay }
-    fun more(show: Show) = learn(show, 2.0)
+
+    /** You asked for more like this show. Wears off with everything else, and then you can ask again. */
+    fun wantsMore(show: Show) = asked[show.slug]?.let { clock() - it < HALF_LIFE_MS } == true
+    fun more(show: Show) {
+        if (wantsMore(show)) return
+        learn(show, MORE)
+        asked[show.slug] = clock()
+    }
+    /** Takes [more] back, as if you had never asked. */
+    fun undoMore(show: Show) {
+        val at = asked.remove(show.slug) ?: return
+        val left = MORE * fade(Weight(at = at))
+        shows.takeBack(show.slug, left)
+        for (m in show.moods) moods.takeBack(m.name, left / 2)
+    }
 
     /** One thing it has worked out by itself. */
     data class Learned(val name: String, val amount: String, val mood: Mood? = null, val show: Show? = null)
@@ -182,9 +223,9 @@ class Taste(json: String? = null, private val clock: () -> Long = System::curren
         val names = all.map { likesShow(it) to { v: Double -> Learned(it.title, words(v), show = it) } }
         return (topics + names).filter { Math.abs(it.first) > 0.02 }.sortedByDescending { it.first }.map { (v, make) -> make(v) }
     }
-    fun forget(l: Learned) { l.mood?.let { moods -= it.name }; l.show?.let { x -> shows -= x.slug; lately.removeAll { it == x.slug } } }
+    fun forget(l: Learned) { l.mood?.let { moods -= it.name }; l.show?.let { x -> shows -= x.slug; asked -= x.slug; lately.removeAll { it == x.slug } } }
     /** Forgets what you like. Keeps your place in episodes and which ones you've heard. */
-    fun forget() { shows.clear(); moods.clear(); said.clear(); lately.clear() }
+    fun forget() { shows.clear(); moods.clear(); said.clear(); lately.clear(); asked.clear() }
 
     private fun learn(show: Show, by: Double) {
         shows.getOrPut(show.slug, ::Weight).add(by.coerceAtLeast(0.0), (-by).coerceAtLeast(0.0))
@@ -212,12 +253,13 @@ class Taste(json: String? = null, private val clock: () -> Long = System::curren
         if (e.key !in done && count) { learn(show, 1.0); played(show) }
         done += e.key; spots -= e.key
     }
-    fun notForMe(show: Show, e: Episode) { learn(show, -8.0); done += e.key; spots -= e.key }
+    fun notForMe(show: Show, e: Episode) { undoMore(show); learn(show, -8.0); done += e.key; spots -= e.key }
     private fun played(show: Show) { lately.addLast(show.slug); while (lately.size > 5) lately.removeFirst() }
 
     private companion object {
         const val HALF_LIFE_MS = 45 * 86_400_000.0
         const val DOUBT = 4.0
+        const val MORE = 2.0
     }
 }
 

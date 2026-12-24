@@ -226,4 +226,9 @@ class LogicTest {
         assertTrue(Channels.byId("p5vest")!!.url.endsWith("/p5midtvest/playlist-96000.m3u8"))
         assertEquals(25, Channels.all.map { it.url }.distinct().size)
     }
+
+    @Test fun readsAStartTime() {
+        assertEquals("06:30", Forfra.clock("6.30")); assertEquals("06:00", Forfra.clock(" 06:00 "))
+        for (s in listOf("0600", "25:00", "6", "")) assertEquals(null, Forfra.clock(s))
+    }
 }

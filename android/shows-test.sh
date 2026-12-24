@@ -64,6 +64,9 @@ start; sleep 6
 tap "[^\"]*: Episode"
 for _ in $(seq 30); do playing && break; sleep 1; done; playing || fail "the episode didn't start"
 sleep 2; shot 6-playing
+tap "More like this"; wait_said "OK, more like" 5 || fail "'More like this' did nothing"
+sleep 1; shot 6b-more; [ -n "$(find_text '✓ More like this')" ] || fail "'More like this' doesn't show that it's on"
+tap "✓ More like this"; wait_said "Undone\." 5 || fail "'More like this' can't be undone"
 adb shell input keyevent KEYCODE_SLEEP; adb shell dumpsys deviceidle force-idle >/dev/null; sleep 45
 playing || fail "stopped with the screen off"
 adb shell cmd media_session dispatch next

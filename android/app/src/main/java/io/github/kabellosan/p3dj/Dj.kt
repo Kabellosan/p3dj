@@ -46,6 +46,8 @@ object Dj {
     private const val MIN_HOLD_S = 30.0      // never bounce back to P3 sooner than this on its own
     private const val DJ_PLAYLIST = "37i9dQZF1EYkqdzj48dyYq"
 
+    const val CONNECT_FIRST = "Connect Spotify first. It's under Your music on this page."
+
     enum class Mode { OFF, P3, SPOTIFY }
 
     data class Song(val title: String, val artist: String, val track: String?, val startMs: Long,
@@ -116,6 +118,14 @@ object Dj {
         Log.i("P3DJ", msg)
         _state.value = _state.value.copy(log = (listOf(line) + _state.value.log).take(60))
     }
+
+    /** An answer to something you just did, shown on the screen for a few seconds. */
+    data class Note(val text: String, val atMs: Long)
+    private val _note = MutableStateFlow<Note?>(null)
+    val note: StateFlow<Note?> = _note
+    fun note(msg: String) { _note.value = Note(msg, now()) }
+    /** Shown on the screen, and kept in the log. */
+    fun tell(msg: String) { log(msg); note(msg) }
 
     private fun now() = SystemClock.elapsedRealtime()
     private fun songPlaying() = song?.let { now() < it.endMs } == true
@@ -282,7 +292,7 @@ object Dj {
     // ---------- Skip and return ----------
     fun skip(again: Boolean = false) {
         if (_state.value.mode != Mode.P3) return
-        if (!Spotify.loggedIn) { log("Connect Spotify first."); return }
+        if (!Spotify.loggedIn) { tell(CONNECT_FIRST); return }
         if (player == null) return
         if (!again) againJob?.cancel()
         skipStartedMs = now()
@@ -310,7 +320,7 @@ object Dj {
             Mode.SPOTIFY -> { back("Back button: ${tuned.name} live. Your Spotify song waits where it was."); return }
             Mode.P3 -> {}
         }
-        if (!Spotify.loggedIn) { log("Connect Spotify first."); return }
+        if (!Spotify.loggedIn) { tell(CONNECT_FIRST); return }
         val pt = resumePoint
         againJob?.cancel()
         HostsEar.stop()
@@ -348,7 +358,7 @@ object Dj {
                 if (_state.value.mode != Mode.SPOTIFY && !Forfra.active) pauseSpotify()     // the call to start it may have got through after all
                 throw e
             } catch (e: Exception) {
-                log(e.message ?: failed)
+                tell(e.message ?: failed)
                 restoreP3()
             }
         }
@@ -415,9 +425,21 @@ object Dj {
 
     // ---------- Spotify on this phone ----------
     private fun source(): String = Spotify.pref("source") ?: ""
-    private fun isDj() = source().lowercase().let { it == "dj" || it.contains(DJ_PLAYLIST.lowercase()) }
-    private fun playlistId(): String? =
-        if (isDj()) null else Regex("playlist[/:]([A-Za-z0-9]+)").find(source())?.groupValues?.get(1)
+    private fun isDj(link: String = source()) = link.lowercase().let { it == "dj" || it.contains(DJ_PLAYLIST.lowercase()) }
+    private fun playlistId(link: String = source()): String? =
+        if (isDj(link)) null else Regex("playlist[/:]([A-Za-z0-9]+)").find(link)?.groupValues?.get(1)
+    /** Is this something to play: a playlist link, Spotify's DJ, or nothing for your Liked Songs? */
+    fun canPlay(link: String) = link.isEmpty() || isDj(link) || playlistId(link) != null
+
+    /** Your music is on: the next song, please. */
+    fun nextOnSpotify() {
+        note("Asking Spotify for the next song…")
+        scope.launch {
+            runCatching { Spotify.api("POST", "/me/player/next") }
+                .onSuccess { tell("Next song on Spotify.") }
+                .onFailure { tell("Couldn't skip on Spotify: ${it.message}") }
+        }
+    }
 
     /** This phone in Spotify's device list, not some other phone or computer. */
     private suspend fun phoneDevice(): Spotify.Device? {
