@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The sun coming up. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="26dp" android:height="26dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M6,17a6,6 0,0 1,12 0z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:pathData="M2.500,20.500h19M12,4v3.200M4.200,8.200l2.100,2.100M19.800,8.200l-2.100,2.100M2.200,15.500h1M20.800,15.500h1" />
+</vector>

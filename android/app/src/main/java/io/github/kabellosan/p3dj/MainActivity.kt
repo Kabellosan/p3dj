@@ -10,6 +10,11 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
@@ -17,16 +22,21 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.session.MediaController
@@ -35,7 +45,7 @@ import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** One screen: P3 status, a big Skip button, Spotify connection, music source and a log. */
+/** One screen: the birds and what's on, a big Skip button, and further down everything you set once. */
 class MainActivity : ComponentActivity() {
     companion object {
         private const val TASTE = "your-taste"
@@ -55,15 +65,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var nextSong: Button
     private lateinit var connect: Button
     private lateinit var skipped: Button
-    private lateinit var skippedOn: android.widget.CheckBox
+    private lateinit var skippedOn: CheckBox
     private lateinit var music: EditText
     private lateinit var logView: TextView
     private lateinit var livePanel: LinearLayout
     private lateinit var ffPanel: LinearLayout
     private lateinit var tabLive: Button
     private lateinit var tabFf: Button
-    private lateinit var ffSource: TextView
-    private lateinit var ffNow: TextView
     private lateinit var ffBig: Button
     private lateinit var ffP3: Button
     private lateinit var ffStop: Button
@@ -71,14 +79,15 @@ class MainActivity : ComponentActivity() {
     private lateinit var ffLead: TextView
     private lateinit var showPanel: LinearLayout
     private lateinit var tabShows: Button
-    private lateinit var shSource: TextView
-    private lateinit var shNow: TextView
     private lateinit var shAnswer: TextView
     private lateinit var shControls: LinearLayout
     private lateinit var shPause: Button
     private lateinit var shLearning: Button
     private lateinit var shList: LinearLayout
     private lateinit var scroll: ScrollView
+    private lateinit var header: FrameLayout
+    private lateinit var strip: View
+    private lateinit var skipCard: LinearLayout
     private lateinit var shLanguage: Button
     private lateinit var tryShow: Button
     private var shListed: Any? = null
@@ -87,12 +96,15 @@ class MainActivity : ComponentActivity() {
         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(::asked)
     }
 
-    private val bg = Color.parseColor("#111111")
-    private val red = Color.parseColor("#FF001E")
-    private val green = Color.parseColor("#1DB954")
+    private lateinit var scene: Scene
+    private lateinit var title: TextView
+    private lateinit var latest: TextView
+    private lateinit var hood: LinearLayout
+    private lateinit var hoodToggle: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Look.WELL))
         Spotify.init(this)
         Shows.init(this)
         talk = Talk(this)
@@ -166,29 +178,55 @@ class MainActivity : ComponentActivity() {
         val st = Dj.state.value
         val c = controller
         val playing = c?.playWhenReady == true && st.mode != Dj.Mode.OFF
-        source.show(if (st.mode == Dj.Mode.SPOTIFY) "YOUR SPOTIFY" else "${Channels.current.name.uppercase()} LIVE")
-        source.setTextColor(if (st.mode == Dj.Mode.SPOTIFY) green else red)
-        now.show(if (st.mode == Dj.Mode.OFF) "Tap play to start" else st.nowPlaying)
+        if (tab() == "live") {
+            val yours = st.mode == Dj.Mode.SPOTIFY
+            say(if (yours) "Your Spotify" else "${Channels.current.name} live", yours, if (st.mode == Dj.Mode.OFF) "Psst. Tap play to wake us up."
+                else if (st.nowPlaying == "${Channels.current.name} live") "On the air" else st.nowPlaying)
+            scene.show(when {
+                yours -> Birds.DANCING
+                !playing -> Birds.ASLEEP
+                st.songOn -> Birds.SULKING
+                else -> Birds.CHATTING
+            }, if (yours) Sky.AURORA else Sky.at(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)), bigSun = false)
+        }
         when (st.mode) {
-            Dj.Mode.OFF -> { skip.show("Play ${Channels.current.name}"); tint(skip, green, Color.BLACK) }
-            Dj.Mode.P3 -> { skip.show("Skip song"); tint(skip, green, Color.BLACK) }
-            Dj.Mode.SPOTIFY -> if (st.manual || st.returnAtMs == 0L) { skip.show("Back to ${Channels.current.name}"); tint(skip, red, Color.WHITE) } else {
+            Dj.Mode.OFF -> { skip.show("Play ${Channels.current.name}"); tint(skip, Look.BUTTER, Look.INK) }
+            Dj.Mode.P3 -> { skip.show("Skip song"); tint(skip, Look.BUTTER, Look.INK) }
+            Dj.Mode.SPOTIFY -> if (st.manual || st.returnAtMs == 0L) { skip.show("Back to ${Channels.current.name}"); tint(skip, Look.CORAL, Look.INK) } else {
                 val left = ((st.returnAtMs - android.os.SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(0)
                 skip.show("Back to ${Channels.current.name} (%d:%02d)".format(left / 60, left % 60))
-                tint(skip, red, Color.WHITE)
+                tint(skip, Look.CORAL, Look.INK)
             }
         }
         channel.show("Channel: ${Channels.current.name}")
         playStop.show(if (playing) "Stop" else "Play")
+        playStop.visibility = if (st.mode == Dj.Mode.OFF) View.GONE else View.VISIBLE      // the big button is Play then
         nextSong.visibility = if (st.mode == Dj.Mode.SPOTIFY) View.VISIBLE else View.GONE
         connect.show(if (Spotify.loggedIn) "Spotify connected (tap to reconnect)" else "Connect Spotify")
         skipped.show("Songs you've skipped: ${Skips.songs.size}")
         val radio = if (tab() == "shows") View.GONE else View.VISIBLE
-        skipped.visibility = radio; skippedOn.visibility = radio
+        skipCard.visibility = radio
         wake.show("Waking Spotify in the background: ${SpotifyRemote.status.value}")
+        latest.show(st.log.firstOrNull() ?: "Nothing has happened yet.")
         logView.show(st.log.joinToString("\n"))
         renderForfra()
         renderShows()
+        title.setTextColor(if (scene.dark) Look.CREAM else Look.INK)
+        barIcons()
+    }
+
+    /** What the birds say: whose sound it is, and what's on. */
+    private fun say(who: String, yours: Boolean, what: String) {
+        source.show(who)
+        source.setTextColor(if (yours) Look.MINT_INK else Look.CORAL_INK)
+        now.show(what)
+    }
+
+    /** The clock and battery sit on the sky at first, and on the dark strip once you've scrolled past it. */
+    private fun barIcons() {
+        val past = scroll.scrollY > header.height - 2 * strip.height
+        strip.alpha = if (past) 1f else 0f
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !past && !scene.dark
     }
 
     private fun tab(): String = Spotify.pref("tab") ?: "live"
@@ -206,28 +244,34 @@ class MainActivity : ComponentActivity() {
         livePanel.visibility = if (tab() == "live") View.VISIBLE else View.GONE
         showPanel.visibility = if (tab() == "shows") View.VISIBLE else View.GONE
         ffPanel.visibility = if (ff) View.VISIBLE else View.GONE
-        tint(tabLive, if (tab() == "live") Color.parseColor("#333333") else bg, Color.WHITE)
-        tint(tabShows, if (tab() == "shows") Color.parseColor("#333333") else bg, Color.WHITE)
-        tint(tabFf, if (ff) Color.parseColor("#333333") else bg, Color.WHITE)
+        for ((b, on) in listOf(tabLive to (tab() == "live"), tabFf to ff, tabShows to (tab() == "shows"))) if (b.tag != on) {
+            b.tag = on
+            b.isSelected = on
+            b.background = if (on) Look.round(Look.CARD, dp(20).toFloat()) else null
+            b.setTextColor(if (on) Look.BUTTER else Look.SOFT)
+            b.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(if (on) Look.BUTTER else Look.SOFT)
+        }
         val st = Forfra.state.value
         when (st.mode) {
             Forfra.Mode.OFF -> {
-                ffSource.show("GO' MORGEN P3 FROM THE START"); ffSource.setTextColor(red)
-                ffNow.show(if (st.songsToday >= 0) "Today's list: ${st.songsToday} P3 songs" + (if (Forfra.autoSwap()) " swapped for yours" else ", press back to swap one for yours") else "No song list for today yet")
-                ffBig.show("Play from ${Forfra.startAt()}"); tint(ffBig, green, Color.BLACK)
+                if (ff) say("Go' morgen P3 from the start", false, if (st.songsToday >= 0) "Today's list: ${st.songsToday} P3 songs" + (if (Forfra.autoSwap()) " swapped for yours" else ", press back to swap one for yours") else "No song list for today yet")
+                ffBig.show("Play from ${Forfra.startAt()}"); tint(ffBig, Look.BUTTER, Look.INK)
             }
             Forfra.Mode.SHOW -> {
-                ffSource.show("P3 · THE SHOW"); ffSource.setTextColor(red)
-                ffNow.show(st.text)
-                ffBig.show("Skip to my music"); tint(ffBig, Color.parseColor("#333333"), Color.WHITE)
+                if (ff) say("P3 · the show", false, st.text)
+                ffBig.show("Skip to my music"); tint(ffBig, Look.BUTTER, Look.INK)
             }
             Forfra.Mode.SPOTIFY -> {
-                ffSource.show("YOUR SPOTIFY"); ffSource.setTextColor(green)
-                ffNow.show(st.text)
+                if (ff) say("Your Spotify", true, st.text)
                 val left = (st.returnAt - System.currentTimeMillis() / 1000.0).toLong().coerceAtLeast(0)
-                ffBig.show("Back to the show (%d:%02d)".format(left / 60, left % 60)); tint(ffBig, red, Color.WHITE)
+                ffBig.show("Back to the show (%d:%02d)".format(left / 60, left % 60)); tint(ffBig, Look.CORAL, Look.INK)
             }
         }
+        if (ff) scene.show(when (st.mode) {
+            Forfra.Mode.OFF -> Birds.ASLEEP
+            Forfra.Mode.SHOW -> if (st.songOn) Birds.SULKING else Birds.CHATTING
+            Forfra.Mode.SPOTIFY -> Birds.DANCING
+        }, if (st.mode == Forfra.Mode.SPOTIFY) Sky.AURORA else Sky.DAWN, bigSun = true)
         ffP3.visibility = if (st.mode == Forfra.Mode.SPOTIFY) View.VISIBLE else View.GONE
         ffStop.visibility = if (st.mode == Forfra.Mode.OFF) View.GONE else View.VISIBLE
         ffLead.show("Switching ${Forfra.lead()} s early")
@@ -237,9 +281,11 @@ class MainActivity : ComponentActivity() {
     private fun renderShows() {
         val st = Shows.state.value
         val e = st.episode
-        shSource.show(if (e != null) Shows.showOf(e).title.uppercase() else "DR'S SHOWS")
-        shSource.setTextColor(red)
-        shNow.show(e?.title ?: if (st.loading && st.picks.isEmpty()) "Getting the shows from DR…" else "What do you feel like?")
+        if (tab() == "shows") {
+            say(if (e != null) Shows.showOf(e).title else "DR's shows", false,
+                e?.title ?: if (st.loading && st.picks.isEmpty()) "Getting the shows from DR…" else "What do you feel like?")
+            scene.show(if (e != null && controller?.playWhenReady == true) Birds.LISTENING else Birds.CHATTING, Sky.NIGHT, bigSun = false)
+        }
         shAnswer.show(st.answer)
         shAnswer.visibility = if (st.answer.isEmpty()) View.GONE else View.VISIBLE
         shControls.visibility = if (e == null) View.GONE else View.VISIBLE
@@ -311,14 +357,27 @@ class MainActivity : ComponentActivity() {
         browsing = where
         upOne.isEnabled = where != null
         render()
-        scroll.post { scroll.smoothScrollTo(0, if (where == null) 0 else shList.top + showPanel.top) }
+        scroll.post { scroll.smoothScrollTo(0, if (where == null) 0 else fromTop(shList) - strip.height) }
     }
 
-    private fun heading(t: String) = TextView(this).apply { text = t; textSize = 17f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(14), 0, 0) }
-    private fun row(label: String, onClick: () -> Unit) = shList.addView(button(label, onClick = onClick).apply {
+    private fun fromTop(v: View): Int {
+        val r = android.graphics.Rect(0, 0, v.width, v.height)
+        scroll.offsetDescendantRectToMyCoords(v, r)
+        return r.top + scroll.scrollY
+    }
+
+    private fun heading(t: String) = TextView(this).apply { text = t; textSize = 21f; setTextColor(Look.CREAM); typeface = Look.title(context); setPadding(0, dp(18), 0, dp(4)) }
+    /** A row in the list. A second line in [label] is small print. */
+    private fun row(label: String, onClick: () -> Unit) = shList.addView(button("", Look.CARD, onClick = onClick).apply {
+        val end = label.indexOf('\n')
+        text = if (end < 0) label else SpannableString(label).apply {
+            setSpan(RelativeSizeSpan(0.88f), end, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(Look.SOFT), end, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(StyleSpan(Typeface.NORMAL), end, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        setPadding(dp(16), dp(10), dp(16), dp(10))
-    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+        setPadding(dp(18), dp(12), dp(18), dp(12) + dp(5))
+    }, wide(8))
 
     private fun showBrowser(where: String) {
         val show = Catalogue.bySlug[where]
@@ -334,7 +393,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         shList.addView(heading(show.title))
-        shList.addView(TextView(this).apply { text = Shows.about(show); textSize = 14f; setTextColor(Color.parseColor("#9A9A9A")) })
+        shList.addView(TextView(this).apply { text = Shows.about(show); textSize = 14f; setTextColor(Look.SOFT) })
         val day = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault())
         for (e in Shows.episodes(show)) {
             val mark = when { Shows.isDone(e) -> " · heard"; Shows.minutesIn(e) > 0 -> " · ${Shows.minutesIn(e)} min in"; else -> "" }
@@ -345,8 +404,8 @@ class MainActivity : ComponentActivity() {
     /** Your taste profile. The first time it's the start screen: yay, nay or leave it. */
     private var advanced = false
     private fun showTaste() {
-        val small = Color.parseColor("#9A9A9A")
-        fun note(t: String) = shList.addView(TextView(this).apply { text = t; textSize = 14f; setTextColor(small) })
+        val small = Look.SOFT
+        fun note(t: String) = shList.addView(TextView(this).apply { text = t; textSize = 15f; setTextColor(small) })
         val first = !Shows.greeted
         fun done() { Shows.greeted = true; advanced = false; browse(null) }
         shList.addView(gap(12))
@@ -356,11 +415,11 @@ class MainActivity : ComponentActivity() {
             "Yay means more often. Nay means rarely, not never. Every set of suggestions still covers different topics and has room for something outside your usual.")
         for (m in Mood.entries) {
             val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            line.addView(TextView(this).apply { text = m.label; textSize = 16f; setTextColor(Color.WHITE) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            line.addView(TextView(this).apply { text = m.label; textSize = 17f; setTextColor(Look.CREAM) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             val both = mutableListOf<Button>()
             fun paint() {
-                tint(both[0], if (Shows.said(m) == true) green else Color.parseColor("#333333"), if (Shows.said(m) == true) Color.BLACK else Color.WHITE)
-                tint(both[1], if (Shows.said(m) == false) red else Color.parseColor("#333333"), Color.WHITE)
+                tint(both[0], if (Shows.said(m) == true) Look.MINT else Look.STONE, if (Shows.said(m) == true) Look.INK else Look.CREAM)
+                tint(both[1], if (Shows.said(m) == false) Look.CORAL else Look.STONE, if (Shows.said(m) == false) Look.INK else Look.CREAM)
                 both[0].isSelected = Shows.said(m) == true; both[1].isSelected = Shows.said(m) == false
             }
             for ((name, yay) in listOf("Yay" to true, "Nay" to false)) both += button(name) {
@@ -390,45 +449,25 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun buildShows(col: LinearLayout) {
-        val wide = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
-        fun third() = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
-        shSource = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; letterSpacing = 0.06f }
-        col.addView(shSource)
-        shNow = TextView(this).apply { textSize = 19f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
-        col.addView(shNow)
-        col.addView(gap(14))
-        col.addView(button("Tap and talk", green, Color.BLACK) { startTalking() }
-            .apply { textSize = 26f; layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(110)) })
-        shAnswer = TextView(this).apply { textSize = 16f; setTextColor(Color.WHITE); setPadding(0, dp(8), 0, dp(4)) }
+        col.addView(big("Tap and talk") { startTalking() })
+        shAnswer = TextView(this).apply { textSize = 17f; setTextColor(Look.CREAM); setPadding(dp(4), dp(10), dp(4), dp(4)) }
         col.addView(shAnswer)
         shControls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(button("−30 s") { Shows.seek(-30) }, third())
         shPause = button("Pause") { controller?.let { if (it.playWhenReady) it.pause() else { it.prepare(); it.play() } }; render() }
-        row.addView(shPause, third())
-        row.addView(button("+30 s") { Shows.seek(30) }, third())
-        shControls.addView(row)
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row2.addView(button("Something else") { Shows.next() }, third())
-        row2.addView(button("More like this") { Shows.moreLikeThis() }, third())
-        row2.addView(button("Not for me") { Shows.notForMe() }, third())
-        shControls.addView(row2)
+        shControls.addView(sideBySide(button("−30 s") { Shows.seek(-30) }, shPause, button("+30 s") { Shows.seek(30) }), wide(8))
+        shControls.addView(sideBySide(button("Something else") { Shows.next() }, button("More like this") { Shows.moreLikeThis() }, button("Not for me") { Shows.notForMe() }), wide(8))
         shLearning = button("") { Shows.toggleLearning() }
-        shControls.addView(shLearning, wide)
+        shControls.addView(shLearning, wide(8))
         col.addView(shControls)
-        col.addView(gap(6))
-        col.addView(button("Browse all shows") { browse("") }, wide)
-        col.addView(button("Your taste profile") { browse(TASTE) }, wide)
+        col.addView(sideBySide(button("Browse all shows") { browse("") }, button("Your taste profile") { browse(TASTE) }), wide(8))
         shList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(shList)
-        col.addView(gap(10))
-        col.addView(button("Type instead of talking") { typeInstead() }, wide)
+        val c = card("Talking and typing")
+        c.addView(small("Say a show (\"latest Prompt\"), a mood (\"fun satire\", \"feeling religious\", \"murder mystery\"), or ask \"what else have you got?\". The suggestions learn from what you finish and what you skip, and that stays on this phone. In the car, next brings something else and back jumps 30 seconds back."))
+        c.addView(button("Type instead of talking") { typeInstead() }, wide(10))
         shLanguage = button("") { Talk.language = if (Talk.language == "da-DK") "en-US" else "da-DK"; render() }
-        col.addView(shLanguage, wide)
-        col.addView(TextView(this).apply {
-            text = "Say a show (\"latest Prompt\"), a mood (\"fun satire\", \"feeling religious\", \"murder mystery\"), or ask \"what else have you got?\". The suggestions learn from what you finish and what you skip, and that stays on this phone. In the car, next brings something else and back jumps 30 seconds back."
-            setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f
-        })
+        c.addView(shLanguage, wide(8))
+        col.addView(c, wide(18))
     }
 
     private fun play(ch: Channel = Channels.current) {
@@ -460,72 +499,91 @@ class MainActivity : ComponentActivity() {
     // ---------- UI ----------
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    private fun wide(top: Int = 0) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(top) }
+
     private fun tint(b: Button, fill: Int, text: Int) {
         if (b.tag == fill to text) return       // already looks like that
         b.tag = fill to text
-        b.background = GradientDrawable().apply { setColor(fill); cornerRadius = dp(22).toFloat() }
-        b.setTextColor(text)
+        Look.pebble(b, fill, text)
     }
 
-    private fun button(label: String, fill: Int = Color.parseColor("#333333"), text: Int = Color.WHITE, onClick: () -> Unit) =
+    private fun button(label: String, fill: Int = Look.STONE, text: Int = Look.CREAM, onClick: () -> Unit) =
         Button(this).apply {
             this.text = label
             isAllCaps = false
             textSize = 16f
+            typeface = Typeface.create(Look.body(context), Typeface.BOLD)
+            stateListAnimator = null
+            minHeight = dp(54); minimumHeight = dp(54); minWidth = 0; minimumWidth = 0
             tint(this, fill, text)
+            setPadding(dp(12), dp(8), dp(12), dp(8) + dp(5))       // the edge underneath isn't part of the face
             setOnClickListener { onClick() }
         }
+
+    /** The one button you can hit without looking. */
+    private fun big(label: String, onClick: () -> Unit) = button(label, Look.BUTTER, Look.INK) { scene.hop(); onClick() }.apply {
+        typeface = Look.title(context)
+        textSize = 30f
+        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(116))
+    }
+
+    private fun sideBySide(vararg buttons: Button) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        isBaselineAligned = false
+        buttons.forEachIndexed { i, b -> addView(b, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { if (i > 0) leftMargin = dp(8) }) }
+    }
+
+    private fun card(name: String) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = Look.round(Look.CARD, dp(26).toFloat())
+        setPadding(dp(18), dp(16), dp(18), dp(18))
+        addView(TextView(context).apply { text = name; textSize = 21f; setTextColor(Look.CREAM); typeface = Look.title(context); setPadding(0, 0, 0, dp(6)) })
+    }
+
+    private fun small(t: String) = TextView(this).apply { text = t; textSize = 15f; setTextColor(Look.SOFT); setLineSpacing(0f, 1.08f) }
+
+    private fun field(value: String) = EditText(this).apply {
+        setText(value); setTextColor(Look.CREAM); setHintTextColor(Look.SOFT); isSingleLine = true
+        background = Look.round(Look.WELL, dp(16).toFloat())
+        setPadding(dp(16), dp(13), dp(16), dp(13))
+    }
+
+    private fun tick(label: String, on: Boolean, onChange: (Boolean) -> Unit) = CheckBox(this).apply {
+        text = label; setTextColor(Look.CREAM); textSize = 16f; isChecked = on
+        minHeight = dp(48)
+        buttonTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Look.BUTTER, Look.SOFT))
+        setOnCheckedChangeListener { _, v -> onChange(v) }
+    }
 
     private fun gap(h: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(h)) }
 
     private fun buildForfra(col: LinearLayout) {
-        ffSource = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; letterSpacing = 0.06f }
-        col.addView(ffSource)
-        ffNow = TextView(this).apply { textSize = 19f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
-        col.addView(ffNow)
-        col.addView(gap(14))
-        ffBig = button("Play from 06:00", green, Color.BLACK) {
+        ffBig = big("Play from 06:00") {
             when (Forfra.state.value.mode) {
                 Forfra.Mode.OFF -> { Spotify.setPref("ffStartAt", ffStartAt.text.toString().trim().ifEmpty { "06:00" }); Forfra.start() }
                 Forfra.Mode.SHOW -> Forfra.skipNow()
                 Forfra.Mode.SPOTIFY -> Forfra.backToShow()
             }
-        }.apply { textSize = 26f; layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(110)) }
+        }
         col.addView(ffBig)
         ffP3 = button("Hear P3's song instead") { Forfra.hearP3Song() }
-        col.addView(ffP3, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(button("−30 s") { Forfra.seek(-30) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        row.addView(button("+30 s") { Forfra.seek(30) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        row.addView(button("Next song") { Forfra.next() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        col.addView(row)
+        col.addView(ffP3, wide(10))
+        col.addView(sideBySide(button("−30 s") { Forfra.seek(-30) }, button("+30 s") { Forfra.seek(30) }, button("Next song") { Forfra.next() }), wide(10))
         ffStop = button("Stop") { Forfra.stop() }
-        col.addView(ffStop, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        col.addView(gap(10))
-        col.addView(TextView(this).apply { text = "Start the show at (HH:MM)"; setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f })
-        ffStartAt = EditText(this).apply {
-            setText(Forfra.startAt()); setTextColor(Color.WHITE); isSingleLine = true
+        col.addView(ffStop, wide(8))
+        val c = card("This morning's show")
+        c.addView(small("Bad song? Press back in the car (or the big button) and one of yours plays to the end, then the hosts return where P3's song ended. Back again brings the hosts right away. Works with the screen locked."))
+        c.addView(small("Start the show at (HH:MM)"), wide(14))
+        ffStartAt = field(Forfra.startAt()).apply {
             inputType = android.text.InputType.TYPE_CLASS_DATETIME or android.text.InputType.TYPE_DATETIME_VARIATION_TIME
         }
-        col.addView(ffStartAt, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        col.addView(android.widget.CheckBox(this).apply {
-            text = "Pick songs of mine about as long as P3's"; setTextColor(Color.WHITE); isChecked = Forfra.fit()
-            setOnCheckedChangeListener { _, on -> Spotify.setPref("ffFit", if (on) "1" else "0") }
-        })
-        col.addView(android.widget.CheckBox(this).apply {
-            text = "Swap every P3 song by itself"; setTextColor(Color.WHITE); isChecked = Forfra.autoSwap()
-            setOnCheckedChangeListener { _, on -> Spotify.setPref("ffAuto", if (on) "1" else "0"); render() }
-        })
-        ffLead = TextView(this).apply { setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f }
-        col.addView(ffLead)
-        val nudge = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        nudge.addView(button("Switch earlier") { Forfra.nudge(1); render() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        nudge.addView(button("Later") { Forfra.nudge(-1); render() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        col.addView(nudge)
-        col.addView(TextView(this).apply {
-            text = "This morning's show from the start. Bad song? Press back in the car (or the big button) and one of yours plays to the end, then the hosts return where P3's song ended. Back again brings the hosts right away. Works with the screen locked."
-            setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f
-        })
+        c.addView(ffStartAt, wide(6))
+        c.addView(tick("Pick songs of mine about as long as P3's", Forfra.fit()) { on -> Spotify.setPref("ffFit", if (on) "1" else "0") }, wide(10))
+        c.addView(tick("Swap every P3 song by itself", Forfra.autoSwap()) { on -> Spotify.setPref("ffAuto", if (on) "1" else "0"); render() }, wide())
+        ffLead = small("")
+        c.addView(ffLead, wide(10))
+        c.addView(sideBySide(button("Switch earlier") { Forfra.nudge(1); render() }, button("Later") { Forfra.nudge(-1); render() }), wide(6))
+        col.addView(c, wide(18))
         Forfra.refreshList()
     }
 
@@ -560,127 +618,179 @@ class MainActivity : ComponentActivity() {
         box.show()
     }
 
-    private fun buildUi(): View {
-        val col = LinearLayout(this).apply {
+    /** The picture with the app's name and the birds' speech bubble on it. */
+    private fun buildHeader(): FrameLayout {
+        scene = Scene(this)
+        title = TextView(this).apply { text = "Radio DJ - Px"; textSize = 25f; typeface = Look.title(context) }
+        source = TextView(this).apply { textSize = 15f; typeface = Typeface.create(Look.body(context), Typeface.BOLD) }
+        now = TextView(this).apply { textSize = 21f; setTextColor(Look.INK); typeface = Look.title(context); maxLines = 4; ellipsize = android.text.TextUtils.TruncateAt.END }
+        val bubble = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(28), dp(16), dp(28))
-            isFocusableInTouchMode = true          // so the text boxes don't grab the focus (and the keyboard) at start
+            background = Look.Bubble(resources.displayMetrics.density)
+            setPadding(dp(20), dp(12), dp(20), dp(14) + dp(18))
+            addView(source); addView(now)
         }
-        col.addView(TextView(this).apply { text = "Radio DJ - Px"; textSize = 28f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
-        col.addView(TextView(this).apply {
-            text = "DR's radio hosts, live. Bad song? Skip it and your Spotify takes over until the hosts are back. Works with the screen locked, and so do the car's buttons: next skips the song, back flips to your Spotify and back."
-            setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f
-        })
-        col.addView(gap(14))
-        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tabLive = button("Live") { showTab("live") }
-        tabFf = button("Forfra") { showTab("forfra") }
-        tabs.addView(tabLive, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        tabs.addView(tabFf, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        tabShows = button("Shows") { showTab("shows") }
-        tabs.addView(tabShows, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        col.addView(tabs)
-        col.addView(gap(14))
-        val outer = col
-        ffPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        buildForfra(ffPanel)
-        outer.addView(ffPanel)
-        showPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        buildShows(showPanel)
-        outer.addView(showPanel)
-        livePanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        outer.addView(livePanel)
-        run {
-        val col = livePanel
-        channel = button("Channel") { pickChannel() }
-        col.addView(channel, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        col.addView(gap(10))
-        source = TextView(this).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; letterSpacing = 0.06f }
-        col.addView(source)
-        now = TextView(this).apply { textSize = 21f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
-        col.addView(now)
-        col.addView(gap(14))
-        skip = button("Play", green, Color.BLACK) {
+        val words = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), 0)
+            addView(title, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(4) })
+            addView(bubble, wide(8))
+            addView(gap(Scene.ROOM))
+        }
+        return FrameLayout(this).apply {
+            addView(scene, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(words, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            setOnClickListener { scene.hop() }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO      // only for fun; its texts still count
+        }
+    }
+
+    private fun buildLive(col: LinearLayout) {
+        skip = big("Play") {
             when (Dj.state.value.mode) {
                 Dj.Mode.OFF -> play()
                 Dj.Mode.P3 -> Dj.skip()
                 Dj.Mode.SPOTIFY -> Dj.back("You went back to ${Channels.current.name}.")
             }
-        }.apply { textSize = 28f; layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(120)) }
-        col.addView(skip)
-        col.addView(gap(10))
-        playStop = button("Play") {
-            val c = controller ?: return@button
-            if (c.playWhenReady && Dj.state.value.mode != Dj.Mode.OFF) { c.stop(); Dj.onStopped() } else play()
         }
-        col.addView(playStop, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        nextSong = button("Next Spotify song") {
+        col.addView(skip)
+        nextSong = button("Next Spotify song", Look.MINT, Look.INK) {
             lifecycleScope.launch {
                 runCatching { Spotify.api("POST", "/me/player/next") }
                     .onSuccess { Dj.log("Next song on Spotify.") }
                     .onFailure { Dj.log("Couldn't skip on Spotify: ${it.message}") }
             }
         }
-        col.addView(nextSong, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        tryShow = button("") { Shows.state.value.picks.firstOrNull()?.let { playShow(it.episode) } }.apply { textSize = 14f }
-        col.addView(tryShow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        col.addView(nextSong, wide(10))
+        channel = button("Channel") { pickChannel() }
+        playStop = button("Play") {
+            val c = controller ?: return@button
+            if (c.playWhenReady && Dj.state.value.mode != Dj.Mode.OFF) { c.stop(); Dj.onStopped() } else play()
         }
-        col.addView(gap(20))
+        col.addView(sideBySide(playStop, channel).apply {
+            // The gap belongs to Stop, so it goes away with it.
+            (playStop.layoutParams as LinearLayout.LayoutParams).rightMargin = dp(8)
+            (channel.layoutParams as LinearLayout.LayoutParams).apply { weight = 2f; leftMargin = 0 }
+        }, wide(10))
+        tryShow = button("", Look.CARD) { Shows.state.value.picks.firstOrNull()?.let { playShow(it.episode) } }.apply { textSize = 15f }
+        col.addView(tryShow, wide(8))
+    }
 
-        skippedOn = android.widget.CheckBox(this).apply {
-            text = "Skip songs I've skipped before by itself"; setTextColor(Color.WHITE); isChecked = Skips.on
-            setOnCheckedChangeListener { _, on -> Skips.on = on }
-        }
-        col.addView(skippedOn)
+    private fun buildSettings(col: LinearLayout) {
+        skipCard = card("Songs you can't stand")
+        skippedOn = tick("Skip songs I've skipped before by itself", Skips.on) { Skips.on = it }
+        skipCard.addView(skippedOn)
         skipped = button("") { showSkipped() }
-        col.addView(skipped, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        col.addView(gap(12))
+        skipCard.addView(skipped, wide(8))
+        col.addView(skipCard, wide(18))
+
+        val yours = card("Your music")
+        yours.addView(small("What plays when you skip: a Spotify playlist link, \"dj\" for Spotify's DJ, or empty for your Liked Songs."))
+        music = field(Spotify.pref("source") ?: "").apply { hint = "Liked Songs" }
+        yours.addView(music, wide(10))
+        yours.addView(sideBySide(button("Pick a playlist") { pickPlaylist() }, button("Save") { useMusic(music.text.toString().trim(), null) }), wide(8))
         connect = button("Connect Spotify") { startActivity(Intent(Intent.ACTION_VIEW, Spotify.loginUri())) }
-        col.addView(connect, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        wake = TextView(this).apply { setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f }
-        col.addView(wake)
+        yours.addView(connect, wide(8))
+        wake = small("")
+        yours.addView(wake, wide(10))
+        col.addView(yours, wide(14))
+
+        val how = card("How it works")
+        how.addView(small("DR's radio hosts, live. Bad song? Skip it and your Spotify takes over until the hosts are back. Works with the screen locked, and so do the car's buttons: next skips the song, back flips to your Spotify and back."))
+        col.addView(how, wide(14))
+
+        val diary = card("The latest")
+        latest = small("")
+        diary.addView(latest)
+        hood = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        hoodToggle = button("Under the hood ▾") {
+            val open = hood.visibility == View.GONE
+            hood.visibility = if (open) View.VISIBLE else View.GONE
+            latest.visibility = if (open) View.GONE else View.VISIBLE
+            hoodToggle.show(if (open) "Under the hood ▴" else "Under the hood ▾")
+        }
+        diary.addView(hoodToggle, wide(10))
+        logView = small("").apply { textSize = 13f }
+        hood.addView(button("Check that Spotify wakes up") {
+            if (!Spotify.loggedIn) Dj.log("Connect Spotify first.") else lifecycleScope.launch { checkWake() }
+        }, wide(8))
         val sha = SpotifyRemote.fingerprint(this)
-        col.addView(TextView(this).apply {
-            text = "For the Spotify dashboard:\nApp ID: $packageName\nFingerprint (SHA-1): $sha"
-            setTextColor(Color.parseColor("#9A9A9A")); textSize = 13f; setTextIsSelectable(true)
-        })
-        col.addView(button("Copy the fingerprint") {
+        hood.addView(small("For the Spotify dashboard:\nApp ID: $packageName\nFingerprint (SHA-1): $sha").apply { textSize = 13f; setTextIsSelectable(true) }, wide(12))
+        hood.addView(button("Copy the fingerprint") {
             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("SHA-1", sha))
             Dj.log("Fingerprint copied.")
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        col.addView(button("Check that Spotify wakes up") {
-            if (!Spotify.loggedIn) Dj.log("Connect Spotify first.") else lifecycleScope.launch { checkWake() }
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-        col.addView(gap(12))
-        col.addView(TextView(this).apply {
-            text = "Music for skips: a Spotify playlist link, \"dj\" for Spotify's DJ, or empty for your Liked Songs"
-            setTextColor(Color.parseColor("#9A9A9A")); textSize = 14f
-        })
-        music = EditText(this).apply {
-            setText(Spotify.pref("source") ?: "")
-            setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); hint = "Liked Songs"
-            isSingleLine = true
-        }
-        col.addView(music, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(button("Pick a playlist") { pickPlaylist() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        row.addView(button("Save") { useMusic(music.text.toString().trim(), null) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        col.addView(row)
-        col.addView(gap(16))
-        logView = TextView(this).apply { textSize = 12f; setTextColor(Color.parseColor("#9A9A9A")) }
-        col.addView(logView)
+        }, wide(8))
+        hood.addView(logView, wide(12))
+        diary.addView(hood)
+        col.addView(diary, wide(14))
+    }
 
+    private fun panel(col: LinearLayout, fill: (LinearLayout) -> Unit) =
+        LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }.also { fill(it); col.addView(it, wide()) }
+
+    private fun buildTabs() = LinearLayout(this).apply {
+        fun tab(label: String, icon: Int, id: String) = Button(context).apply {
+            text = label; isAllCaps = false; textSize = 14f
+            typeface = Typeface.create(Look.body(context), Typeface.BOLD)
+            stateListAnimator = null; background = null
+            setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0)
+            setPadding(0, dp(7), 0, dp(5))
+            setOnClickListener { showTab(id) }
+        }
+        setBackgroundColor(Look.WELL)
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        tabLive = tab("Live", R.drawable.tab_live, "live")
+        tabFf = tab("Forfra", R.drawable.tab_forfra, "forfra")
+        tabShows = tab("Shows", R.drawable.tab_shows, "shows")
+        for (b in listOf(tabLive, tabFf, tabShows)) addView(b, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(3); rightMargin = dp(3) })
+    }
+
+    private fun buildUi(): View {
+        header = buildHeader()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(6), dp(16), 0) }
+        ffPanel = panel(col, ::buildForfra)
+        showPanel = panel(col, ::buildShows)
+        livePanel = panel(col, ::buildLive)
+        buildSettings(col)
+        col.addView(Den(this), wide(10))
+        // Down through the hill: green at the top, dark at the bottom.
+        val hill = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Look.GROUND, Look.DEEP))
+            addView(col, wide())
+        }
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isFocusableInTouchMode = true          // so the text boxes don't grab the focus (and the keyboard) at start
+            addView(header, wide()); addView(hill, wide())
+        }
         scroll = ScrollView(this).apply {
-            setBackgroundColor(bg)
-            addView(col)
-            // Android 15+ draws apps under the status and navigation bars, so make room for them.
-            ViewCompat.setOnApplyWindowInsetsListener(this) { v, insets ->
-                val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
-                v.setPadding(b.left, b.top, b.right, b.bottom)
-                WindowInsetsCompat.CONSUMED
-            }
+            setBackgroundColor(Look.DEEP)
+            isVerticalScrollBarEnabled = false
+            addView(page)
+            setOnScrollChangeListener { _, _, _, _, _ -> barIcons() }
+        }
+        strip = View(this).apply { setBackgroundColor(Look.GROUND); alpha = 0f }
+        val tabs = buildTabs()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Look.WELL)
+            addView(FrameLayout(context).apply {
+                addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                addView(strip, FrameLayout.LayoutParams(MATCH_PARENT, 0))
+            }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(tabs, wide())
+        }
+        // The sky goes up under the clock; everything else keeps clear of the phone's own bars.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+            tabs.visibility = if (insets.isVisible(WindowInsetsCompat.Type.ime())) View.GONE else View.VISIBLE
+            v.setPadding(b.left, 0, b.right, b.bottom)
+            header.getChildAt(1).setPadding(dp(16), b.top + dp(10), dp(16), 0)
+            strip.layoutParams = strip.layoutParams.apply { height = b.top }
+            WindowInsetsCompat.CONSUMED
         }
         render()
-        return scroll
+        return root
     }
 }

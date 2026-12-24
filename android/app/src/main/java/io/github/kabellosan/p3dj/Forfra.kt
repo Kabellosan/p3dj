@@ -54,7 +54,9 @@ object Forfra {
 
     enum class Mode { OFF, SHOW, SPOTIFY }
     data class State(val mode: Mode = Mode.OFF, val text: String = "", val song: FfSong? = null,
-                     val returnAt: Double = 0.0, val songsToday: Int = -1)
+                     val returnAt: Double = 0.0, val songsToday: Int = -1,
+                     /** The show is in one of P3's songs right now. */
+                     val songOn: Boolean = false)
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
@@ -373,7 +375,7 @@ object Forfra {
                     (songAt(t)?.let { "\n" + onAirText(it) } ?: "")
             }
         }
-        _state.value = st.copy(mode = mode, text = text)
+        _state.value = st.copy(mode = mode, text = text, songOn = mode == Mode.SHOW && songAt(showTime()) != null)
     }
 
     fun refreshList() = scope.launch { loadLog(true) }

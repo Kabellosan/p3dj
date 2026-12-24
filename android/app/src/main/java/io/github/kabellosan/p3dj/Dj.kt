@@ -56,6 +56,8 @@ object Dj {
 
     data class State(val mode: Mode = Mode.OFF, val nowPlaying: String = "", val returnAtMs: Long = 0,
                      val manual: Boolean = false,
+                     /** The radio is playing a song right now, not the hosts talking. */
+                     val songOn: Boolean = false,
                      val log: List<String> = emptyList())
 
     private val _state = MutableStateFlow(State())
@@ -119,6 +121,7 @@ object Dj {
     private fun publish() {
         val s = song
         _state.value = _state.value.copy(
+            songOn = titleIsSong && songPlaying(),
             nowPlaying = when (_state.value.mode) {
                 Mode.SPOTIFY -> if (_state.value.manual) SpotifyWatch.last?.point?.name ?: "Your music"
                     else skipping?.let { "Skipping: ${it.label}" } ?: "Skipping"

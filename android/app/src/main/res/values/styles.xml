@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Radio" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ground</item>
+        <item name="android:colorAccent">@color/butter</item>
+        <item name="android:textColorPrimary">@color/cream</item>
+        <item name="android:fontFamily">@font/nunito</item>
+        <item name="android:alertDialogTheme">@style/Radio.Dialog</item>
+    </style>
+    <style name="Radio.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/dialog</item>
+        <item name="android:colorAccent">@color/butter</item>
+        <item name="android:textColorPrimary">@color/cream</item>
+        <item name="android:textColorAlertDialogListItem">@color/cream</item>
+        <item name="android:fontFamily">@font/nunito</item>
+        <item name="android:windowTitleStyle">@style/Radio.DialogTitle</item>
+    </style>
+    <style name="Radio.DialogTitle" parent="@android:style/TextAppearance.Material.DialogWindowTitle">
+        <item name="android:fontFamily">@font/caprasimo</item>
+        <item name="android:textColor">@color/cream</item>
+        <item name="android:textSize">22sp</item>
+        <item name="android:maxLines">3</item>
+    </style>
+</resources>
