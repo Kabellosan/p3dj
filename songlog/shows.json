@@ -1,49 +1,7 @@
 {
 "version": 1,
-"made": "2026-12-24T23:16:29.782Z",
+"made": "2026-12-26T02:58:05.926Z",
 "shows": [
-{
-"title": "WeekendMorgen",
-"episode": "WeekendMorgen",
-"start": "2026-12-19T06:03:00.000Z",
-"end": "2026-12-19T09:03:00.000Z"
-},
-{
-"title": "Benægt, benægt, benægt",
-"episode": "Benægt, benægt, benægt med Gustav Salinas",
-"start": "2026-12-19T09:03:00.000Z",
-"end": "2026-12-19T11:03:00.000Z"
-},
-{
-"title": "Tag Mig Tilbage",
-"episode": "Tag mig tilbage",
-"start": "2026-12-19T11:03:00.000Z",
-"end": "2026-12-19T13:00:00.000Z"
-},
-{
-"title": "Den store sportsquiz",
-"episode": "Den store sportsquiz",
-"start": "2026-12-19T13:00:00.000Z",
-"end": "2026-12-19T15:00:00.000Z"
-},
-{
-"title": "P3 med Malte August",
-"episode": "P3 med Malte August",
-"start": "2026-12-19T15:00:00.000Z",
-"end": "2026-12-19T17:00:00.000Z"
-},
-{
-"title": "Bounce",
-"episode": "Bounce",
-"start": "2026-12-19T17:00:00.000Z",
-"end": "2026-12-19T19:00:00.000Z"
-},
-{
-"title": "P3 med Nynne Givskov",
-"episode": "P3 med Nynne Givskov",
-"start": "2026-12-19T19:00:00.000Z",
-"end": "2026-12-19T21:00:00.000Z"
-},
 {
 "title": "WeekendMorgen",
 "episode": "WeekendMorgen",
@@ -289,6 +247,42 @@
 "episode": "Bounce",
 "start": "2026-12-26T17:00:00.000Z",
 "end": "2026-12-26T19:00:00.000Z"
+},
+{
+"title": "WeekendMorgen",
+"episode": "WeekendMorgen",
+"start": "2026-12-27T06:03:00.000Z",
+"end": "2026-12-27T09:03:00.000Z"
+},
+{
+"title": "Du ved det",
+"episode": "Du ved det: En pop'ing quiz med 'Festen & Gæsten'-værterne",
+"start": "2026-12-27T09:03:00.000Z",
+"end": "2026-12-27T11:03:00.000Z"
+},
+{
+"title": "Greatest Hits",
+"episode": "Greatest Hits med Emil Simonsen",
+"start": "2026-12-27T11:03:00.000Z",
+"end": "2026-12-27T13:00:00.000Z"
+},
+{
+"title": "PangDang",
+"episode": "PangDang",
+"start": "2026-12-27T13:00:00.000Z",
+"end": "2026-12-27T15:00:00.000Z"
+},
+{
+"title": "P3 med Malte August",
+"episode": "P3 med Malte August",
+"start": "2026-12-27T15:00:00.000Z",
+"end": "2026-12-27T17:00:00.000Z"
+},
+{
+"title": "Bounce",
+"episode": "Bounce",
+"start": "2026-12-27T17:00:00.000Z",
+"end": "2026-12-27T19:00:00.000Z"
 }
 ]
 }
