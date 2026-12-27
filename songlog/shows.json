@@ -1,49 +1,7 @@
 {
 "version": 1,
-"made": "2026-12-26T02:58:05.926Z",
+"made": "2026-12-27T00:41:21.037Z",
 "shows": [
-{
-"title": "WeekendMorgen",
-"episode": "WeekendMorgen",
-"start": "2026-12-20T06:03:00.000Z",
-"end": "2026-12-20T09:03:00.000Z"
-},
-{
-"title": "Greatest Hits",
-"episode": "Greatest Julehits med Mads Langer",
-"start": "2026-12-20T09:03:00.000Z",
-"end": "2026-12-20T11:03:00.000Z"
-},
-{
-"title": "Tag Mig Tilbage",
-"episode": "Tag mig tilbage",
-"start": "2026-12-20T11:03:00.000Z",
-"end": "2026-12-20T13:00:00.000Z"
-},
-{
-"title": "Du ved det",
-"episode": "Du ved det: Den store julefortælling med Sofie1998",
-"start": "2026-12-20T13:00:00.000Z",
-"end": "2026-12-20T15:00:00.000Z"
-},
-{
-"title": "P3 med Malte August",
-"episode": "P3 med Malte August",
-"start": "2026-12-20T15:00:00.000Z",
-"end": "2026-12-20T17:00:00.000Z"
-},
-{
-"title": "Bounce",
-"episode": "Bounce",
-"start": "2026-12-20T17:00:00.000Z",
-"end": "2026-12-20T19:00:00.000Z"
-},
-{
-"title": "Før i morgen",
-"episode": "Før i morgen: Coming clean med julemanden",
-"start": "2026-12-20T21:00:00.000Z",
-"end": "2026-12-20T23:03:00.000Z"
-},
 {
 "title": "JuleMorgen",
 "episode": "JuleMorgen",
@@ -283,6 +241,36 @@
 "episode": "Bounce",
 "start": "2026-12-27T17:00:00.000Z",
 "end": "2026-12-27T19:00:00.000Z"
+},
+{
+"title": "P3 Morgen",
+"episode": "P3 Morgen",
+"start": "2026-12-28T06:03:00.000Z",
+"end": "2026-12-28T09:03:00.000Z"
+},
+{
+"title": "Du ved det",
+"episode": "Du ved det: Den store antifinale med Dennis Knudsen & Skeptiske Bella",
+"start": "2026-12-28T09:03:00.000Z",
+"end": "2026-12-28T11:03:00.000Z"
+},
+{
+"title": "Musikåret der gik",
+"episode": "Musikåret der gik",
+"start": "2026-12-28T11:03:00.000Z",
+"end": "2026-12-28T13:03:00.000Z"
+},
+{
+"title": "PangDang",
+"episode": "PangDang",
+"start": "2026-12-28T13:03:00.000Z",
+"end": "2026-12-28T16:03:00.000Z"
+},
+{
+"title": "Før i morgen",
+"episode": "Før i morgen",
+"start": "2026-12-28T16:03:00.000Z",
+"end": "2026-12-28T19:00:00.000Z"
 }
 ]
 }
