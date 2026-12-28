@@ -189,6 +189,52 @@ class SkipJudge {
     fun reset() { title = null; undecided = false; again = false }
 }
 
+/**
+ * Chooses which of your songs comes next, so that every skip gives you something else: songs you haven't
+ * heard yet first, then the ones you heard longest ago, and not an artist you just had.
+ * [saved] is what an earlier run of the app remembered.
+ */
+class SmartShuffle(saved: String?) {
+    private val heard = LinkedHashSet(saved.orEmpty().split('\n').filter { it.isNotBlank() })   // the latest is last
+
+    /** This song is on. Returns false when that was already the last thing noted. */
+    fun heard(uri: String): Boolean {
+        if (uri.isBlank() || heard.lastOrNull() == uri) return false
+        heard.remove(uri); heard.add(uri)
+        if (heard.size > REMEMBER) heard.remove(heard.first())
+        return true
+    }
+
+    fun justHeard(uri: String) = uri in heard.toList().takeLast(JUST)
+
+    fun save() = heard.joinToString("\n")
+
+    fun pick(songs: List<Spotify.Track>): Spotify.Track? = order(songs, 1).firstOrNull()
+
+    /** The next [n] different songs. */
+    fun order(songs: List<Spotify.Track>, n: Int): List<Spotify.Track> {
+        val left = songs.distinctBy { it.uri }.toMutableList()
+        val artistOf = left.associate { it.uri to it.artist }
+        val lastHeard = heard.withIndex().associate { (i, uri) -> uri to i }
+        val artists = heard.toList().takeLast(ARTIST_GAP).mapNotNull { artistOf[it] }.toMutableList()
+        val out = mutableListOf<Spotify.Track>()
+        while (out.size < n && left.isNotEmpty()) {
+            val some = left.filter { it.uri !in lastHeard }
+                .ifEmpty { left.sortedBy { lastHeard.getValue(it.uri) }.take((left.size + 1) / 2) }
+            val avoid = artists.takeLast(ARTIST_GAP).filter { it.isNotBlank() }
+            val pick = some.filter { it.artist !in avoid }.ifEmpty { some }.random()
+            out += pick; left -= pick; artists += pick.artist
+        }
+        return out
+    }
+
+    private companion object {
+        const val REMEMBER = 1000
+        const val JUST = 20
+        const val ARTIST_GAP = 3
+    }
+}
+
 /** Hears when a song has really begun, so skipping it by itself never cuts off hosts who talk over its start. */
 class MusicRule {
     private var quiet = 0

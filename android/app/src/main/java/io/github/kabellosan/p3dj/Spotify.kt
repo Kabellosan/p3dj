@@ -133,10 +133,13 @@ object Spotify {
             .map { Device(it.getString("id"), it.getString("name"), it.getString("type"), it.optBoolean("is_active")) }
     }
 
-    data class Track(val uri: String, val name: String, val seconds: Double)
+    data class Track(val uri: String, val name: String, val seconds: Double, val artist: String = "")
 
-    /** Your Liked Songs, or a playlist's songs, shuffled. Falls back to Liked Songs. */
-    suspend fun loadTracks(playlistId: String?): List<Track> {
+    /** [ofPlaylist] = these are the songs of the playlist you chose, not your Liked Songs instead of them. */
+    data class Songs(val tracks: List<Track>, val ofPlaylist: Boolean)
+
+    /** Your Liked Songs, or a playlist's songs. Falls back to Liked Songs: Spotify only lists playlists that are yours. */
+    suspend fun loadTracks(playlistId: String?): Songs {
         val out = mutableListOf<Track>()
         suspend fun readAll(first: String) {
             var next: String? = first
@@ -147,7 +150,8 @@ object Spotify {
                     val w = items.getJSONObject(i)
                     val t = w.optJSONObject("item") ?: w.optJSONObject("track") ?: continue
                     if (t.optBoolean("is_local") || t.optString("type") == "episode") continue
-                    out += Track(t.getString("uri"), t.optString("name"), t.optLong("duration_ms") / 1000.0)
+                    out += Track(t.getString("uri"), t.optString("name"), t.optLong("duration_ms") / 1000.0,
+                        t.optJSONArray("artists")?.optJSONObject(0)?.optString("name").orEmpty())
                 }
                 next = page.optString("next").takeIf { it.isNotBlank() && it != "null" }
             }
@@ -158,8 +162,9 @@ object Spotify {
                 try { readAll(path); if (out.isNotEmpty()) break } catch (e: ApiError) { out.clear() }
             }
         }
-        if (out.isEmpty()) readAll("/me/tracks?limit=50")
-        return out.shuffled()
+        val ofPlaylist = out.isNotEmpty()
+        if (!ofPlaylist) readAll("/me/tracks?limit=50")
+        return Songs(out, ofPlaylist)
     }
 
     private val lengths = HashMap<String, Double?>()

@@ -139,6 +139,12 @@ object SpotifyRemote {
 
     fun play(uri: String) { remote?.takeIf { it.isConnected }?.playerApi?.play(uri) }
 
+    /** Spotify starts a playlist at its top song, also with shuffle on. The song after that is a random one. */
+    fun playShuffled(playlist: String) {
+        val p = remote?.takeIf { it.isConnected }?.playerApi ?: return
+        p.play(playlist).setResultCallback { p.setShuffle(true).setResultCallback { p.skipNext() } }
+    }
+
     // ---------- Fallback: hold on to Spotify's media service ----------
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {}

@@ -15,6 +15,45 @@ class LogicTest {
         SpotifyLook(SpotifyPoint(uri, null, ms, 200_000, uri), playing, at)
     private fun t(s: String) = Instant.parse(s).toEpochMilli() / 1000.0
 
+    // ---------- Shuffling your songs ----------
+    private fun songs(n: Int, artists: Int = n) = (0 until n).map { Spotify.Track("s$it", "Song $it", 200.0, "Artist ${it % artists}") }
+
+    @Test fun everySongPlaysOnceBeforeAnyComesBack() {
+        val mine = songs(30)
+        val s = SmartShuffle(null)
+        val played = (1..30).map { s.pick(mine)!!.uri.also(s::heard) }
+        assertEquals(30, played.toSet().size)
+        assertTrue("then the ones heard longest ago", s.pick(mine)!!.uri in played.take(15))
+    }
+
+    @Test fun shuffleIsRememberedWhenTheAppRestarts() {
+        val mine = songs(10)
+        var saved: String? = null
+        val played = (1..10).map {
+            val s = SmartShuffle(saved)
+            s.pick(mine)!!.uri.also { uri -> s.heard(uri); saved = s.save() }
+        }
+        assertEquals(10, played.toSet().size)
+    }
+
+    @Test fun firstSkipIsNotAlwaysTheSameSong() {
+        assertTrue((1..200).map { SmartShuffle(null).pick(songs(30))!!.uri }.toSet().size > 10)
+    }
+
+    @Test fun sameArtistIsKeptApart() {
+        val order = SmartShuffle(null).order(songs(20, artists = 5), 8).map { it.artist }
+        for (i in 1 until order.size) assertFalse(order[i] in order.subList(maxOf(0, i - 3), i))
+    }
+
+    @Test fun tinyPlaylistsStillPlay() {
+        val s = SmartShuffle(null)
+        assertNull(s.pick(emptyList()))
+        repeat(3) { assertEquals("s0", s.pick(songs(1))!!.uri); s.heard("s0") }
+        val two = (1..6).map { s.pick(songs(2))!!.uri.also(s::heard) }
+        for (i in 1 until two.size) assertFalse("never twice in a row", two[i] == two[i - 1])
+        assertEquals(2, s.order(songs(2), 10).size)
+    }
+
     // ---------- Back button while Spotify plays ----------
     @Test fun normalPlaybackIsNotABackPress() {
         val w = BackPressWatcher()

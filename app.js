@@ -1,5 +1,5 @@
 // P3 DJ: listen to P3 live, skip a song to Spotify, come back when the hosts do.
-const VERSION = 28;   // bump together with the ?v= in index.html so phones fetch the new file
+const VERSION = 29;   // bump together with the ?v= in index.html so phones fetch the new file
 const CFG = window.P3DJ_CONFIG;
 const REDIRECT = location.origin + location.pathname;
 const SCOPES = "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state user-read-playback-state";
@@ -64,13 +64,14 @@ function isDJ() {
   const v = (store.get("playlist") || "").trim().toLowerCase();
   return v === "dj" || v.includes("37i9dqzf1eykqdzj48dyyq");
 }
-let pool = [], poolIdx = 0;
+let pool = [];
 let poolFrom = "your Liked Songs";
+let poolIsPlaylist = false;   // the pool holds the chosen playlist's songs, not your Liked Songs instead of them
 async function loadPool() {
   const link = store.get("playlist") || "";
   const m = isDJ() ? null : link.match(/playlist[/:]([A-Za-z0-9]+)/);
   const uris = [];
-  const add = (t) => { if (t && t.uri && !t.is_local && t.type !== "episode") uris.push({ uri: t.uri, s: (t.duration_ms || 0) / 1000, name: t.name }); };
+  const add = (t) => { if (t && t.uri && !t.is_local && t.type !== "episode") uris.push({ uri: t.uri, s: (t.duration_ms || 0) / 1000, name: t.name, artist: t.artists?.[0]?.name || "" }); };
   async function readAll(first) {
     let next = first;
     while (next && uris.length < 1000) {
@@ -89,25 +90,45 @@ async function loadPool() {
     if (!uris.length) log("Spotify won't let the app read that playlist's songs. It still plays it, but song-length matching uses your Liked Songs.");
   }
   if (!uris.length) await readAll("/me/tracks?limit=50");
-  for (let i = uris.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [uris[i], uris[j]] = [uris[j], uris[i]]; }
   pool = uris;
+  poolIsPlaylist = from === "your playlist" && uris.length > 0;
   poolFrom = from === "your playlist" ? `"${store.get("playlistName") || "your playlist"}"` : from;
   log(`Loaded ${pool.length} songs from ${poolFrom}.`);
 }
-function nextSongs(n = 10) {
+
+// Smart shuffle: songs you haven't heard yet come first, then the ones heard longest ago, and not an
+// artist you just had. What you've heard is kept on the phone, so a restart doesn't start it over.
+let heard = (store.get("heard") || "").split("\n").filter(Boolean);   // the latest is last
+function markHeard(uri) {
+  if (!uri || heard[heard.length - 1] === uri) return;
+  heard = [...heard.filter((u) => u !== uri), uri].slice(-1000);
+  store.set("heard", heard.join("\n"));
+}
+const justHeard = (uri) => heard.slice(-20).includes(uri);
+function shuffled(songs, n) {
+  const left = [...new Map(songs.map((t) => [t.uri, t])).values()];
+  const last = new Map(heard.map((u, i) => [u, i]));
+  const artists = heard.slice(-3).map((u) => left.find((t) => t.uri === u)?.artist);
   const out = [];
-  for (let i = 0; i < Math.min(n, pool.length); i++) out.push(pool[poolIdx++ % pool.length].uri);
+  while (out.length < n && left.length) {
+    let some = left.filter((t) => !last.has(t.uri));
+    if (!some.length) some = [...left].sort((a, b) => last.get(a.uri) - last.get(b.uri)).slice(0, Math.ceil(left.length / 2));
+    const avoid = artists.slice(-3).filter(Boolean);
+    const others = some.filter((t) => !avoid.includes(t.artist));
+    if (others.length) some = others;
+    const pick = some[Math.floor(Math.random() * some.length)];
+    out.push(pick); left.splice(left.indexOf(pick), 1); artists.push(pick.artist);
+  }
   return out;
 }
+const nextSongs = (n = 10, not = null) => shuffled(pool.filter((t) => t.uri !== not), n).map((t) => t.uri);
 
 // Pick a song that ends ~10 s before P3's song does, so P3 fades back in for its last seconds.
 const MATCH_GAP_S = 20;       // your song ends this long before P3's song would
-const recent = [];
 function songForLength(target) {
-  const fits = pool.filter((t) => t.s && t.s <= target && t.s >= target - 25 && !recent.includes(t.uri));
-  const pick = fits.length ? fits[Math.floor(Math.random() * fits.length)]
-    : pool.filter((t) => t.s && t.s <= target && !recent.includes(t.uri)).sort((a, b) => b.s - a.s)[0];
-  if (pick) { recent.push(pick.uri); if (recent.length > 30) recent.shift(); }
+  const fits = pool.filter((t) => t.s && t.s <= target && t.s >= target - 25);
+  const [pick] = shuffled(fits.length ? fits
+    : pool.filter((t) => t.s && t.s <= target).sort((a, b) => b.s - a.s).slice(0, 10), 1);
   return pick || null;
 }
 // Which Spotify device plays your skips. Default: this phone (type Smartphone), never just
@@ -337,7 +358,8 @@ async function startMusic(deviceId, target = 0) {
     if (!pool.length) await loadPool();
     const pick = songForLength(target);
     if (pick) {
-      await api(url, { method: "PUT", body: JSON.stringify({ uris: [pick.uri, ...nextSongs(5).filter((u) => u !== pick.uri)] }) });
+      await api(url, { method: "PUT", body: JSON.stringify({ uris: [pick.uri, ...nextSongs(5, pick.uri)] }) });
+      markHeard(pick.uri);
       log(`Picked "${pick.name}" (${fmtLen(pick.s)}) from ${poolFrom} to fit ${ch().name}'s song.`);
       return pick.s;
     }
@@ -350,16 +372,12 @@ async function startMusic(deviceId, target = 0) {
       log("Spotify wouldn't start the DJ (" + e.message + "), playing your Liked Songs instead.");
     }
   }
-  // A playlist plays as itself (shuffled, random start), so Spotify shows it as the source
+  // A playlist plays as itself (shuffled, see playPlaylist), so Spotify shows it as the source
   // and it works even for playlists the app isn't allowed to list.
   const m = (store.get("playlist") || "").match(/playlist[/:]([A-Za-z0-9]+)/);
   if (m && !(target && pool.length)) {
-    const count = Number(store.get("playlistCount") || 0);
-    const body = { context_uri: "spotify:playlist:" + m[1] };
-    if (count > 1) body.offset = { position: Math.floor(Math.random() * count) };
     try {
-      await api(`/me/player/shuffle?state=true&device_id=${deviceId}`, { method: "PUT" }).catch(() => {});
-      await api(url, { method: "PUT", body: JSON.stringify(body) });
+      await playPlaylist(deviceId, m[1]);
       log(`Spotify accepted it: playing from "${store.get("playlistName") || "your playlist"}".`);
       return;
     } catch (e) {
@@ -368,8 +386,46 @@ async function startMusic(deviceId, target = 0) {
     }
   }
   if (!pool.length) await loadPool();
-  await api(url, { method: "PUT", body: JSON.stringify({ uris: nextSongs() }) });
+  const next = nextSongs();
+  await api(url, { method: "PUT", body: JSON.stringify({ uris: next }) });
+  markHeard(next[0]);
   return null;
+}
+// Spotify always begins a playlist at its top song, even with shuffle on, so we name the song to begin
+// with. When Spotify won't list the playlist's songs we can't, and go one song on from the top one
+// instead: with shuffle on, that one is random.
+async function playPlaylist(deviceId, id) {
+  const url = `/me/player/play?device_id=${deviceId}`;
+  const context_uri = "spotify:playlist:" + id;
+  const shuffleOn = () => api(`/me/player/shuffle?state=true&device_id=${deviceId}`, { method: "PUT" }).catch(() => {});
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (!pool.length) await loadPool().catch((e) => log(e.message));
+  const [pick] = poolIsPlaylist ? shuffled(pool, 1) : [];
+  if (pick) {
+    try {
+      await api(url, { method: "PUT", body: JSON.stringify({ context_uri, offset: { uri: pick.uri } }) });
+      await shuffleOn();
+      markHeard(pick.uri);
+      return;
+    } catch (e) {   // the song may have left the playlist since we read it
+      if (/\b404\b|device/i.test(e.message)) throw e;
+      pool = [];
+    }
+  }
+  await api(url, { method: "PUT", body: JSON.stringify({ context_uri }) });
+  for (let i = 0; i < 6; i++) {   // Spotify takes a moment to get there
+    await wait(400);
+    const r = await api("/me/player").catch(() => null);
+    if (r?.context?.uri === context_uri) break;
+  }
+  await shuffleOn();
+  for (let i = 0; i < 3; i++) {
+    try { await api("/me/player/next", { method: "POST" }); } catch (e) { log("Couldn't shuffle that playlist: " + e.message); return; }
+    await wait(800);
+    const on = (await api("/me/player").catch(() => null))?.item?.uri;
+    if (!on) return;
+    if (!justHeard(on)) { markHeard(on); return; }
+  }
 }
 const fmtLen = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
@@ -460,7 +516,7 @@ async function resumeSpotify(deviceId, pt) {
     } catch (e) { if (/\b404\b|device/i.test(e.message)) throw e; }
   }
   if (!pool.length) await loadPool().catch(() => {});
-  await api(url, { method: "PUT", body: JSON.stringify({ uris: [pt.uri, ...nextSongs(9).filter((u) => u !== pt.uri)], position_ms: Math.round(pt.ms) }) });
+  await api(url, { method: "PUT", body: JSON.stringify({ uris: [pt.uri, ...nextSongs(9, pt.uri)], position_ms: Math.round(pt.ms) }) });
   return null;
 }
 
@@ -476,6 +532,7 @@ async function watchSpotify() {
     const r = await api("/me/player");
     if (!(liveOnSpotify() || ffOnSpotify()) || !r || !r.item) return;
     const cur = { ...spotifyPoint(r), at: Date.now(), playing: r.is_playing };
+    if (cur.playing) markHeard(cur.uri);
     const prev = spState;
     if (prev && prev.playing && cur.playing) {
       const expect = prev.ms + (cur.at - prev.at);   // where the song should be now
@@ -580,11 +637,10 @@ async function choose(item) {
   store.set("playlist", item.key);
   store.set("playlistName", item.name);
   store.set("playlistArt", item.art || "");
-  store.set("playlistCount", String(item.count || 0));
   $("playlist").value = item.key;
   $("library").classList.add("hidden");
   showSource();
-  pool = []; poolIdx = 0;
+  pool = [];
   log("Music for skips: " + item.name);
   try { await loadPool(); } catch (e) { log(e.message); }
 }
