@@ -32,6 +32,8 @@ for _ in $(seq 40); do adb shell ping -c1 -W1 api.dr.dk >/dev/null 2>&1 && break
 adb install -r "$APK" && adb install -r "$TESTS" || fail "install"
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS
 
+# On a slow start the emulator's own home screen hangs, and Android's box about it then covers the app.
+adb shell settings put global hide_error_dialogs 1
 echo "== DR's real feeds"
 prefs ''
 adb logcat -c; adb shell am start -W -n $PKG/io.github.kabellosan.p3dj.MainActivity >/dev/null || fail "launch"; sleep 3
@@ -64,6 +66,9 @@ start; sleep 6
 tap "[^\"]*: Episode"
 for _ in $(seq 30); do playing && break; sleep 1; done; playing || fail "the episode didn't start"
 sleep 2; shot 6-playing
+tap "More like this"; wait_said "OK, more like" 5 || fail "'More like this' did nothing"
+sleep 1; shot 6b-more; [ -n "$(find_text '✓ More like this')" ] || fail "'More like this' doesn't show that it's on"
+tap "✓ More like this"; wait_said "Undone\." 5 || fail "'More like this' can't be undone"
 adb shell input keyevent KEYCODE_SLEEP; adb shell dumpsys deviceidle force-idle >/dev/null; sleep 45
 playing || fail "stopped with the screen off"
 adb shell cmd media_session dispatch next
@@ -90,4 +95,5 @@ adb shell input keyevent BACK; sleep 2; shot 9-live
 [ -n "$(find_text "Songs you've skipped: 1")" ] || fail "the count didn't change"
 said "FATAL EXCEPTION" && fail "crashed"
 adb logcat -d > out/logcat.txt; log | tail -40
+grep -q "ANR in $PKG" out/logcat.txt && fail "Radio DJ stopped responding"
 echo "ALL PASSED"

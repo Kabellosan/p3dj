@@ -16,13 +16,13 @@ object Skips {
     fun add(title: String) {
         if (!list.add(title)) return
         save()
-        if (on) Dj.log("Remembered: ${SkipList.label(title)} gets skipped by itself from now on.")
+        if (on) Dj.tell("Remembered: ${SkipList.label(title)} gets skipped by itself from now on.")
     }
 
     fun forget(title: String) {
         if (!list.remove(title)) return
         save()
-        Dj.log("Forgotten: ${SkipList.label(title)} plays again.")
+        Dj.tell("Forgotten: ${SkipList.label(title)} plays again.")
     }
 
     fun forget(song: SkipList.Entry) = forget(song.title)

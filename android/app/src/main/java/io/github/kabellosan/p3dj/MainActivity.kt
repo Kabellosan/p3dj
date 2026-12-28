@@ -40,6 +40,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -98,10 +99,15 @@ class MainActivity : ComponentActivity() {
     private lateinit var shLanguage: Button
     private lateinit var tryShow: Button
     private lateinit var elsewhere: Button
+    private lateinit var shMore: Button
+    private lateinit var ffSeek: LinearLayout
+    private lateinit var note: TextView
+    private val hideNote = Runnable { note.animate().alpha(0f).setDuration(200).withEndAction { note.visibility = View.GONE } }
     private var shListed: Any? = null
     private lateinit var talk: Talk
     private val hear = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(::asked)
+        val said = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!said.isNullOrBlank()) asked(said) else if (r.resultCode == RESULT_OK) Dj.note("I didn't catch that. Try again?")
     }
 
     private lateinit var scene: Scene
@@ -124,6 +130,7 @@ class MainActivity : ComponentActivity() {
         ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
 
         lifecycleScope.launch { Dj.state.collect { render() } }
+        lifecycleScope.launch { Dj.note.collect { n -> if (n != null && android.os.SystemClock.elapsedRealtime() - n.atMs < 5000) showNote(n.text) } }
         lifecycleScope.launch { SpotifyRemote.status.collect { render() } }
         lifecycleScope.launch { Forfra.state.collect { render() } }
         lifecycleScope.launch { Shows.state.collect { render() } }
@@ -150,7 +157,7 @@ class MainActivity : ComponentActivity() {
             controller?.addListener(object : Player.Listener { override fun onEvents(player: Player, events: Player.Events) = render() })
             val play = wanted
             wanted = null
-            if (controller == null && play != null) Dj.log("The player didn't start, try again.") else play?.invoke()
+            if (controller == null && play != null) Dj.tell("The player didn't start, try again.") else play?.invoke()
             render()
         }, MoreExecutors.directExecutor())
     }
@@ -178,11 +185,11 @@ class MainActivity : ComponentActivity() {
         val data = intent?.data ?: return
         if (data.scheme != "p3dj") return
         val code = data.getQueryParameter("code")
-        if (code == null) { Dj.log("Spotify login cancelled: ${data.getQueryParameter("error")}"); return }
+        if (code == null) { Dj.tell("Spotify login cancelled: ${data.getQueryParameter("error")}"); return }
         lifecycleScope.launch {
             runCatching { Spotify.finishLogin(code) }
-                .onSuccess { Dj.log("Spotify connected."); checkWake() }
-                .onFailure { Dj.log(it.message ?: "Spotify login failed") }
+                .onSuccess { Dj.tell("Spotify connected."); checkWake() }
+                .onFailure { Dj.tell(it.message ?: "Spotify login failed") }
             render()
         }
     }
@@ -191,9 +198,22 @@ class MainActivity : ComponentActivity() {
     private suspend fun checkWake() {
         val ok = SpotifyRemote.connect(this, showAuth = true)
         Dj.log("Waking Spotify in the background: " + SpotifyRemote.status.value)
+        Dj.note(SpotifyRemote.status.value)
         val on = Dj.state.value.mode != Dj.Mode.OFF || Forfra.active
         if (on) SpotifyRemote.hold(this) else if (ok) SpotifyRemote.release(this)
         render()
+    }
+
+    /** Answers a tap. The same answer again hops, so you can see that the second tap was heard too. */
+    private fun showNote(text: String) {
+        note.removeCallbacks(hideNote)
+        note.animate().cancel()
+        note.text = text
+        note.visibility = View.VISIBLE
+        note.alpha = 1f
+        note.translationY = dp(14).toFloat()
+        note.animate().translationY(0f).setDuration(180).withEndAction(null)
+        note.postDelayed(hideNote, 3000L + 40 * text.length)
     }
 
     /** Only touches the text when it changed, so screen readers aren't told every second. */
@@ -361,6 +381,7 @@ class MainActivity : ComponentActivity() {
         }, if (st.mode == Forfra.Mode.SPOTIFY && !st.waking) Sky.AURORA else Sky.DAWN, bigSun = true)
         ffP3.show(if (st.waking) "Never mind, stay with the show" else "Hear P3's song instead")
         ffP3.visibility = if (st.mode == Forfra.Mode.SPOTIFY) View.VISIBLE else View.GONE
+        ffSeek.visibility = if (st.mode == Forfra.Mode.OFF) View.GONE else View.VISIBLE       // nothing to jump in yet
         ffStop.visibility = if (st.mode == Forfra.Mode.OFF && !st.starting) View.GONE else View.VISIBLE
         ffLead.show("Switching ${Forfra.lead()} s early")
     }
@@ -378,6 +399,10 @@ class MainActivity : ComponentActivity() {
         shAnswer.visibility = if (st.answer.isEmpty()) View.GONE else View.VISIBLE
         shControls.visibility = if (e == null) View.GONE else View.VISIBLE
         shPause.show(if (controller?.playWhenReady == true) "Pause" else "Play")
+        val more = e != null && Shows.wantsMore(e)
+        shMore.show(if (more) "✓ More like this" else "More like this")
+        shMore.isSelected = more
+        tint(shMore, if (more) Look.MINT else Look.STONE, if (more) Look.INK else Look.CREAM)
         shLearning.show(if (st.learning) "Don't learn from this one" else "Not learning from this one (tap to undo)")
         shLanguage.show(if (Talk.language == "da-DK") "I talk Danish (tap for English)" else "I talk English (tap for Danish)")
         val top = st.picks.firstOrNull()
@@ -405,8 +430,9 @@ class MainActivity : ComponentActivity() {
 
     /** Goes through the player's own connection, so Android keeps it running with the screen off. */
     private fun playShow(e: Episode) {
-        val c = controller ?: run { wanted = { playShow(e) }; join(); return }
+        val c = controller ?: run { Dj.note("Getting ${e.title}…"); wanted = { playShow(e) }; join(); return }
         talk.quiet()
+        if (Shows.state.value.episode?.key == e.key && c.playWhenReady) Dj.note("${Shows.showOf(e).title} is already on.")
         Spotify.setPref("tab", "shows")
         if (Shows.state.value.episode?.key != e.key) c.setMediaItem(Shows.item(e))
         c.prepare()
@@ -428,8 +454,10 @@ class MainActivity : ComponentActivity() {
 
     private fun asked(text: String) {
         if (text.isBlank()) return
+        Dj.note("Looking for “$text”…")
         lifecycleScope.launch {
             val r = Shows.ask(text)
+            Dj.note(r.text)
             talk.say(r.text) {
                 if (r.radio != null) { play(r.radio); showTab("live") } else r.play?.let { playShow(it) }
             }
@@ -528,12 +556,12 @@ class MainActivity : ComponentActivity() {
         val l = Shows.learned()
         note(if (l.isEmpty()) "Nothing yet. It learns from what you finish and what you skip in the first two minutes. One or two listens barely count, and old ones fade."
             else "Tap one to forget it. This only exists on this phone.")
-        for (x in l) row("${x.name}: ${x.amount}  ✕") { Shows.forget(x); again() }
+        for (x in l) row("${x.name}: ${x.amount}  ✕") { Shows.forget(x); Dj.note("Forgotten: ${x.name}."); again() }
         shList.addView(gap(10))
         row(if (Shows.learnAtAll) "Learning from what I play: on" else "Learning from what I play: off") { Shows.learnAtAll = !Shows.learnAtAll; again() }
         row("Start over") {
             AlertDialog.Builder(this).setTitle("Start over?").setMessage("This clears your yays, nays and everything it has learned. It keeps your place in episodes.")
-                .setPositiveButton("Start over") { _, _ -> Shows.forget(); again() }.setNegativeButton("Cancel", null).show()
+                .setPositiveButton("Start over") { _, _ -> Shows.forget(); Dj.note("Your taste profile is empty again."); again() }.setNegativeButton("Cancel", null).show()
         }
     }
 
@@ -542,9 +570,12 @@ class MainActivity : ComponentActivity() {
         shAnswer = TextView(this).apply { textSize = 17f; setTextColor(Look.CREAM); setPadding(dp(4), dp(10), dp(4), dp(4)) }
         col.addView(shAnswer)
         shControls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        shPause = button("Pause") { controller?.let { if (it.playWhenReady) it.pause() else { it.prepare(); it.play() } }; render() }
+        shPause = button("Pause") { controller?.let { if (it.playWhenReady) it.pause() else { it.prepare(); it.play() } } ?: join(); render() }
+        shMore = button("More like this") { Shows.moreLikeThis() }
         shControls.addView(sideBySide(button("−30 s") { Shows.seek(-30) }, shPause, button("+30 s") { Shows.seek(30) }), wide(8))
-        shControls.addView(sideBySide(button("Something else") { Shows.next() }, button("More like this") { Shows.moreLikeThis() }, button("Not for me") { Shows.notForMe() }), wide(8))
+        shControls.addView(sideBySide(button("Something else") { Shows.next() }, shMore, button("Not for me") { Shows.notForMe() }).apply {
+            for (i in 0 until childCount) getChildAt(i).setPadding(dp(4), dp(8), dp(4), dp(8) + dp(5))       // or "Something" breaks in two
+        }, wide(8))
         shLearning = button("") { Shows.toggleLearning() }
         shControls.addView(shLearning, wide(8))
         col.addView(shControls)
@@ -580,7 +611,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun useChannel(ch: Channel) {
-        if (Dj.state.value.mode != Dj.Mode.OFF && controller?.playWhenReady == true) { play(ch); return }
+        if (Dj.state.value.mode != Dj.Mode.OFF && controller?.playWhenReady == true) {
+            if (ch == Channels.current) Dj.note("${ch.name} is already on.")
+            play(ch); return
+        }
         Channels.current = ch
         render()
     }
@@ -606,7 +640,7 @@ class MainActivity : ComponentActivity() {
             minHeight = dp(54); minimumHeight = dp(54); minWidth = 0; minimumWidth = 0
             tint(this, fill, text)
             setPadding(dp(12), dp(8), dp(12), dp(8) + dp(5))       // the edge underneath isn't part of the face
-            setOnClickListener { onClick() }
+            setOnClickListener { it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK); onClick() }
         }
 
     /** The one button you can hit without looking. */
@@ -649,7 +683,7 @@ class MainActivity : ComponentActivity() {
     private fun buildForfra(col: LinearLayout) {
         ffBig = big("Play from 06:00") {
             if (!ffWaiting()) when (Forfra.state.value.mode) {
-                Forfra.Mode.OFF -> { Spotify.setPref("ffStartAt", ffStartAt.text.toString().trim().ifEmpty { "06:00" }); Forfra.start() }
+                Forfra.Mode.OFF -> if (startTime() == null) Dj.note("Write the start time like 06:00.") else Forfra.start()
                 Forfra.Mode.SHOW -> Forfra.skipNow()
                 Forfra.Mode.SPOTIFY -> Forfra.backToShow()
             }
@@ -657,7 +691,8 @@ class MainActivity : ComponentActivity() {
         col.addView(ffBig)
         ffP3 = button("Hear P3's song instead") { if (Forfra.state.value.waking) Forfra.neverMind() else Forfra.hearP3Song() }
         col.addView(ffP3, wide(10))
-        col.addView(sideBySide(button("−30 s") { Forfra.seek(-30) }, button("+30 s") { Forfra.seek(30) }, button("Next song") { Forfra.next() }), wide(10))
+        ffSeek = sideBySide(button("−30 s") { Forfra.seek(-30) }, button("+30 s") { Forfra.seek(30) }, button("Next song") { Forfra.next() })
+        col.addView(ffSeek, wide(10))
         ffStop = button("Stop") { Forfra.stop() }
         col.addView(ffStop, wide(8))
         val c = card("This morning's show")
@@ -666,6 +701,7 @@ class MainActivity : ComponentActivity() {
         ffStartAt = field(Forfra.startAt()).apply {
             inputType = android.text.InputType.TYPE_CLASS_DATETIME or android.text.InputType.TYPE_DATETIME_VARIATION_TIME
         }
+        ffStartAt.doAfterTextChanged { startTime()?.let { t -> Spotify.setPref("ffStartAt", t); render() } }       // the big button says when it starts
         c.addView(ffStartAt, wide(6))
         c.addView(tick("Pick songs of mine about as long as P3's", Forfra.fit()) { on -> Spotify.setPref("ffFit", if (on) "1" else "0") }, wide(10))
         c.addView(tick("Swap every P3 song by itself", Forfra.autoSwap()) { on -> Spotify.setPref("ffAuto", if (on) "1" else "0"); render() }, wide())
@@ -676,17 +712,22 @@ class MainActivity : ComponentActivity() {
         Forfra.refreshList()
     }
 
+    /** The time in the box, 06:00 if it's empty, or null if it isn't a time. */
+    private fun startTime(): String? = Forfra.clock(ffStartAt.text.toString().ifBlank { "06:00" })
+
     private fun useMusic(link: String, name: String?) {
+        if (!Dj.canPlay(link)) { Dj.note("That isn't a playlist link, so nothing changed. In Spotify: Share, then Copy link."); return }
         Spotify.setPref("source", link)
         music.setText(link)
         Dj.resetPool()
-        Dj.log("Music for skips: " + (name ?: link.ifEmpty { "Liked Songs" }))
+        Dj.tell("Saved. Music for skips: " + (name ?: link.ifEmpty { "Liked Songs" }))
     }
 
     private fun pickPlaylist() {
-        if (!Spotify.loggedIn) { Dj.log("Connect Spotify first."); return }
+        if (!Spotify.loggedIn) { Dj.tell(Dj.CONNECT_FIRST); return }
+        Dj.note("Getting your playlists…")
         lifecycleScope.launch {
-            val lists = runCatching { Spotify.playlists() }.getOrElse { Dj.log("Couldn't load playlists: ${it.message}"); return@launch }
+            val lists = runCatching { Spotify.playlists() }.getOrElse { Dj.tell("Couldn't load playlists: ${it.message}"); return@launch }
             val all = listOf("♥ Liked Songs" to "", "🎧 Spotify DJ" to "dj") + lists
             if (isFinishing) return@launch
             AlertDialog.Builder(this@MainActivity).setTitle("Music for skips")
@@ -745,11 +786,7 @@ class MainActivity : ComponentActivity() {
         }
         col.addView(skip)
         nextSong = button("Next Spotify song", Look.MINT, Look.INK) {
-            if (Dj.state.value.waking) Dj.back("Never mind, staying on ${Channels.current.name}.") else lifecycleScope.launch {
-                runCatching { Spotify.api("POST", "/me/player/next") }
-                    .onSuccess { Dj.log("Next song on Spotify.") }
-                    .onFailure { Dj.log("Couldn't skip on Spotify: ${it.message}") }
-            }
+            if (Dj.state.value.waking) Dj.back("Never mind, staying on ${Channels.current.name}.") else Dj.nextOnSpotify()
         }
         col.addView(nextSong, wide(10))
         channel = button("Channel") { pickChannel() }
@@ -803,13 +840,13 @@ class MainActivity : ComponentActivity() {
         diary.addView(hoodToggle, wide(10))
         logView = small("").apply { textSize = 13f }
         hood.addView(button("Check that Spotify wakes up") {
-            if (!Spotify.loggedIn) Dj.log("Connect Spotify first.") else lifecycleScope.launch { checkWake() }
+            if (!Spotify.loggedIn) Dj.tell(Dj.CONNECT_FIRST) else { Dj.note("Trying to wake Spotify…"); lifecycleScope.launch { checkWake() } }
         }, wide(8))
         val sha = SpotifyRemote.fingerprint(this)
         hood.addView(small("For the Spotify dashboard:\nApp ID: $packageName\nFingerprint (SHA-1): $sha").apply { textSize = 13f; setTextIsSelectable(true) }, wide(12))
         hood.addView(button("Copy the fingerprint") {
             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("SHA-1", sha))
-            Dj.log("Fingerprint copied.")
+            if (Build.VERSION.SDK_INT >= 33) Dj.log("Fingerprint copied.") else Dj.tell("Fingerprint copied.")      // newer phones say it themselves
         }, wide(8))
         hood.addView(logView, wide(12))
         diary.addView(hood)
@@ -826,7 +863,7 @@ class MainActivity : ComponentActivity() {
             stateListAnimator = null; background = null
             setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0)
             setPadding(0, dp(7), 0, dp(5))
-            setOnClickListener { showTab(id) }
+            setOnClickListener { it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK); showTab(id) }
         }
         setBackgroundColor(Look.WELL)
         setPadding(dp(12), dp(6), dp(12), dp(6))
@@ -862,6 +899,15 @@ class MainActivity : ComponentActivity() {
             setOnScrollChangeListener { _, _, _, _, _ -> barIcons() }
         }
         strip = View(this).apply { setBackgroundColor(Look.GROUND); alpha = 0f }
+        note = TextView(this).apply {
+            textSize = 17f; setTextColor(Look.INK); typeface = Typeface.create(Look.body(context), Typeface.BOLD)
+            background = Look.round(Look.CREAM, dp(20).toFloat())
+            elevation = dp(8).toFloat()
+            setPadding(dp(18), dp(13), dp(18), dp(13))
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE       // read out loud too
+            setOnClickListener { removeCallbacks(hideNote); hideNote.run() }
+        }
         val tabs = buildTabs()
         elsewhere = button("", Look.CARD) { (elsewhere.tag as? String)?.let { if (it == "") scroll.smoothScrollTo(0, 0) else showTab(it) } }.apply {
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; visibility = View.GONE
@@ -872,6 +918,7 @@ class MainActivity : ComponentActivity() {
             addView(FrameLayout(context).apply {
                 addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
                 addView(strip, FrameLayout.LayoutParams(MATCH_PARENT, 0))
+                addView(note, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(10)) })
             }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             addView(elsewhere, wide().apply { leftMargin = dp(12); rightMargin = dp(12); topMargin = dp(6) })
             addView(tabs, wide())
