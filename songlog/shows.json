@@ -1,43 +1,7 @@
 {
 "version": 1,
-"made": "2026-12-27T00:41:21.037Z",
+"made": "2026-12-28T01:15:48.614Z",
 "shows": [
-{
-"title": "JuleMorgen",
-"episode": "JuleMorgen",
-"start": "2026-12-21T05:03:00.000Z",
-"end": "2026-12-21T08:03:00.000Z"
-},
-{
-"title": "Du ved det",
-"episode": "Du ved det: DEN STORE FEDE FINALE!!!!",
-"start": "2026-12-21T08:03:00.000Z",
-"end": "2026-12-21T11:03:00.000Z"
-},
-{
-"title": "110% Jul",
-"episode": "110% Jul",
-"start": "2026-12-21T11:03:00.000Z",
-"end": "2026-12-21T14:03:00.000Z"
-},
-{
-"title": "PangDang",
-"episode": "PangDang: Picassos bryster og billig kage",
-"start": "2026-12-21T14:03:00.000Z",
-"end": "2026-12-21T16:03:00.000Z"
-},
-{
-"title": "Før i morgen",
-"episode": "Før i morgen: Fri os fra snaps",
-"start": "2026-12-21T16:03:00.000Z",
-"end": "2026-12-21T19:00:00.000Z"
-},
-{
-"title": "P3 med Alida Blakaj",
-"episode": "P3 med Alida Blakaj",
-"start": "2026-12-21T19:00:00.000Z",
-"end": "2026-12-21T21:00:00.000Z"
-},
 {
 "title": "JuleMorgen",
 "episode": "JuleMorgen",
@@ -271,6 +235,36 @@
 "episode": "Før i morgen",
 "start": "2026-12-28T16:03:00.000Z",
 "end": "2026-12-28T19:00:00.000Z"
+},
+{
+"title": "P3 Morgen",
+"episode": "P3 Morgen",
+"start": "2026-12-29T06:03:00.000Z",
+"end": "2026-12-29T09:03:00.000Z"
+},
+{
+"title": "Du ved det",
+"episode": "Du ved det: En ordentlig 'Året der gik' omgang med Chano",
+"start": "2026-12-29T09:03:00.000Z",
+"end": "2026-12-29T11:03:00.000Z"
+},
+{
+"title": "Musikåret der gik",
+"episode": "Musikåret der gik",
+"start": "2026-12-29T11:03:00.000Z",
+"end": "2026-12-29T13:03:00.000Z"
+},
+{
+"title": "PangDang",
+"episode": "PangDang",
+"start": "2026-12-29T13:03:00.000Z",
+"end": "2026-12-29T16:03:00.000Z"
+},
+{
+"title": "Før i morgen",
+"episode": "Før i morgen",
+"start": "2026-12-29T16:03:00.000Z",
+"end": "2026-12-29T19:00:00.000Z"
 }
 ]
 }
