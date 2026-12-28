@@ -19,6 +19,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -81,9 +83,9 @@ object Dj {
     private var skipStartedMs = 0L
     private var resumePoint: SpotifyPoint? = null
     private var cpu: PowerManager.WakeLock? = null
-    private var pool: List<Spotify.Track> = emptyList()
-    private var poolIdx = 0
-    private val recent = ArrayDeque<String>()
+    private var songs: Spotify.Songs? = null     // your music, as far as Spotify lets us list it
+    private val loading = Mutex()
+    private val shuffle by lazy { SmartShuffle(Spotify.pref("heard")) }
 
     private val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
 
@@ -135,7 +137,7 @@ object Dj {
     fun onPlaying(isPlaying: Boolean) {
         if (Forfra.active || Shows.active) return
         if (isPlaying && _state.value.mode == Mode.OFF) { _state.value = _state.value.copy(mode = Mode.P3); skipAgain(); publish() }
-        if (isPlaying) SpotifyRemote.hold(app)
+        if (isPlaying) { SpotifyRemote.hold(app); prepareSongs() }
     }
 
     /** Another channel is in the player: what the last one was playing doesn't count any more. */
@@ -435,9 +437,11 @@ object Dj {
         val list = playlistId()
         if (target <= 0 && list != null) "spotify:playlist:$list" to null
         else {
-            ensurePool()
-            val pick = if (target > 0) pickForLength(target) else null
-            (pick?.uri ?: nextUris(1).firstOrNull()) to pick?.seconds
+            val mine = loadSongs().tracks
+            val fit = if (target > 0) pickForLength(mine, target) else null
+            val pick = fit ?: shuffle.pick(mine)
+            pick?.let { heard(it.uri) }
+            pick?.uri to fit?.seconds
         }
     }
 
@@ -465,7 +469,11 @@ object Dj {
                 delay(700)
             }
             val (uri, len) = direct()
-            if (uri != null) { SpotifyRemote.play(uri); log("Started Spotify directly."); return myPhone to len }
+            if (uri != null) {
+                if (uri.startsWith("spotify:playlist:")) SpotifyRemote.playShuffled(uri) else SpotifyRemote.play(uri)
+                log("Started Spotify directly.")
+                return myPhone to len
+            }
         }
         Spotify.pref("phoneId")?.let { id ->
             try { val len = start(id); log("Woke Spotify on your phone."); return myPhone to len }
@@ -497,39 +505,87 @@ object Dj {
                 return
             } catch (e: Exception) { if (e is CancellationException || isDeviceError(e)) throw e }
         }
-        runCatching { ensurePool() }
-        val uris = org.json.JSONArray(listOf(pt.uri) + nextUris(9).filter { it != pt.uri })
+        val mine = runCatching { loadSongs().tracks }.getOrDefault(emptyList())
+        val uris = org.json.JSONArray(listOf(pt.uri) + shuffle.order(mine.filter { it.uri != pt.uri }, 9).map { it.uri })
         Spotify.api("PUT", url, org.json.JSONObject().put("uris", uris).put("position_ms", pt.ms))
     }
 
     private fun isDeviceError(e: Exception) = e is Spotify.ApiError && (e.code == 404 || e.message?.contains("device", true) == true)
 
-    private suspend fun ensurePool() {
-        if (pool.isEmpty()) {
-            pool = Spotify.loadTracks(playlistId())
-            poolIdx = 0
-            log("Loaded ${pool.size} songs.")
+    private suspend fun loadSongs(): Spotify.Songs = loading.withLock {
+        val list = playlistId()
+        songs ?: Spotify.loadTracks(list).also {
+            if (list == playlistId()) songs = it        // else you chose other music meanwhile
+            log("Loaded ${it.tracks.size} songs" + (if (list != null && !it.ofPlaylist) " from your Liked Songs: Spotify won't list that playlist." else "."))
         }
     }
-    fun resetPool() { pool = emptyList() }
+    /** You chose other music. */
+    fun resetPool() { songs = null; prepareSongs() }
 
-    private fun nextUris(n: Int): List<String> = (0 until minOf(n, pool.size)).map { pool[(poolIdx++) % pool.size].uri }
-
-    private fun pickForLength(target: Double): Spotify.Track? {
-        val fits = pool.filter { it.seconds in (target - 25)..target && it.uri !in recent }
-        val pick = fits.randomOrNull() ?: pool.filter { it.seconds <= target && it.uri !in recent }.maxByOrNull { it.seconds }
-        pick?.let { recent.addLast(it.uri); if (recent.size > 30) recent.removeFirst() }
-        return pick
+    /** Reads your song list while the radio plays, so the first skip doesn't have to wait for it. */
+    internal fun prepareSongs() {
+        if (songs == null && Spotify.loggedIn && !isDj()) scope.launch { runCatching { loadSongs() } }
     }
+
+    /** This song of yours is on, so it goes to the back of the shuffle. */
+    internal fun heard(uri: String) { if (shuffle.heard(uri)) Spotify.setPref("heard", shuffle.save()) }
+
+    private fun pickForLength(mine: List<Spotify.Track>, target: Double): Spotify.Track? =
+        shuffle.pick(mine.filter { it.seconds in (target - 25)..target })
+            ?: mine.filter { it.seconds <= target }.sortedByDescending { it.seconds }.take(10).let(shuffle::pick)
+
+    /**
+     * Plays your playlist from a random song. Spotify itself always begins at the top song, even with shuffle on,
+     * so we name the song to begin with. When Spotify won't list the playlist's songs we can't,
+     * and go one song on from the top one instead: with shuffle on, that one is random.
+     */
+    private suspend fun playPlaylist(deviceId: String, id: String) {
+        val url = "/me/player/play?device_id=$deviceId"
+        val context = "spotify:playlist:$id"
+        suspend fun shuffleOn() = attempt { Spotify.api("PUT", "/me/player/shuffle?state=true&device_id=$deviceId") }
+        val pick = attempt { loadSongs() }?.takeIf { it.ofPlaylist }?.let { shuffle.pick(it.tracks) }
+        if (pick != null) {
+            try {
+                Spotify.api("PUT", url, org.json.JSONObject().put("context_uri", context)
+                    .put("offset", org.json.JSONObject().put("uri", pick.uri)))
+                shuffleOn()
+                heard(pick.uri)
+                log("Shuffled your playlist: \"${pick.name}\".")
+                return
+            } catch (e: Exception) {        // the song may have left the playlist since we read it
+                if (e is CancellationException || isDeviceError(e)) throw e
+                songs = null
+            }
+        }
+        Spotify.api("PUT", url, org.json.JSONObject().put("context_uri", context))
+        for (i in 1..6) {       // Spotify takes a moment to get there
+            delay(400)
+            if (attempt { playing() }?.context == context) break
+        }
+        shuffleOn()
+        for (i in 1..3) {
+            if (attempt { Spotify.api("POST", "/me/player/next"); true } == null) { log("Couldn't shuffle that playlist."); break }
+            delay(800)
+            val on = attempt { playing() } ?: break
+            if (!shuffle.justHeard(on.uri)) { heard(on.uri); break }
+        }
+    }
+
+    private suspend fun playing(): SpotifyPoint? = SpotifyLook.from(Spotify.api("GET", "/me/player"), now())?.point
+
+    /** Null when it fails, which is fine here. Being told to stop isn't a failure. */
+    private suspend fun <T> attempt(what: suspend () -> T): T? =
+        try { what() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
 
     /** Starts music on the device. Returns the song length if it picked a length-matched song. */
     private suspend fun startMusic(deviceId: String, target: Double): Double? {
         val url = "/me/player/play?device_id=$deviceId"
         if (target > 0 && !isDj()) {
-            ensurePool()
-            pickForLength(target)?.let { pick ->
-                val uris = org.json.JSONArray((listOf(pick.uri) + nextUris(5).filter { it != pick.uri }))
+            val mine = loadSongs().tracks
+            pickForLength(mine, target)?.let { pick ->
+                val uris = org.json.JSONArray(listOf(pick.uri) + shuffle.order(mine.filter { it.uri != pick.uri }, 5).map { it.uri })
                 Spotify.api("PUT", url, org.json.JSONObject().put("uris", uris))
+                heard(pick.uri)
                 log("Picked \"${pick.name}\" (${pick.seconds.toInt() / 60}:${"%02d".format(pick.seconds.toInt() % 60)}) to fit ${tuned.name}'s song.")
                 return pick.seconds
             }
@@ -546,16 +602,16 @@ object Dj {
         }
         playlistId()?.let { id ->
             try {
-                runCatching { Spotify.api("PUT", "/me/player/shuffle?state=true&device_id=$deviceId") }
-                Spotify.api("PUT", url, org.json.JSONObject().put("context_uri", "spotify:playlist:$id"))
+                playPlaylist(deviceId, id)
                 return null
             } catch (e: Exception) {
-                if (isDeviceError(e)) throw e
+                if (e is CancellationException || isDeviceError(e)) throw e
                 log("Couldn't play that playlist, using your songs list instead.")
             }
         }
-        ensurePool()
-        Spotify.api("PUT", url, org.json.JSONObject().put("uris", org.json.JSONArray(nextUris(10))))
+        val next = shuffle.order(loadSongs().tracks, 10).map { it.uri }
+        Spotify.api("PUT", url, org.json.JSONObject().put("uris", org.json.JSONArray(next)))
+        next.firstOrNull()?.let(::heard)
         return null
     }
 }

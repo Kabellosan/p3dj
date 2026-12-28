@@ -201,6 +201,7 @@ object Forfra {
             })
             _state.value = _state.value.copy(mode = Mode.SHOW)
             SpotifyRemote.hold(app)
+            Dj.prepareSongs()
             playFrom(start)
             loop?.cancel()
             loop = scope.launch {

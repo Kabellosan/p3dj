@@ -33,6 +33,7 @@ object SpotifyWatch {
                 if (!isActive) return@launch
                 if (look != null) {
                     last = look
+                    if (look.playing) Dj.heard(look.point.uri)
                     val pressed = backPress.see(look)
                     if (pressed != null) { onBack(pressed); return@launch }
                     onLook(look)
