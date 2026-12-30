@@ -1,6 +1,6 @@
 {
 "version": 1,
-"made": "2026-12-30T03:27:29.976Z",
+"made": "2026-12-30T14:14:08.976Z",
 "shows": [
 {
 "title": "JuleMorgen",
@@ -240,18 +240,12 @@
 "title": "P3 med Oliver Gohr",
 "episode": "P3 med Oliver Gohr",
 "start": "2026-12-31T15:00:00.000Z",
-"end": "2026-12-31T16:00:00.000Z"
+"end": "2026-12-31T17:00:00.000Z"
 },
 {
 "title": "Tættere på himlen",
 "episode": "Tættere på nytår",
-"start": "2026-12-31T16:00:00.000Z",
-"end": "2026-12-31T19:00:00.000Z"
-},
-{
-"title": "Langefredag",
-"episode": "Nytår med Lange",
-"start": "2026-12-31T19:00:00.000Z",
+"start": "2026-12-31T17:00:00.000Z",
 "end": "2026-12-31T21:00:00.000Z"
 },
 {
