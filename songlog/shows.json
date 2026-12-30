@@ -1,43 +1,7 @@
 {
 "version": 1,
-"made": "2026-12-29T17:14:55.185Z",
+"made": "2026-12-30T03:27:29.976Z",
 "shows": [
-{
-"title": "JuleMorgen",
-"episode": "JuleMorgen",
-"start": "2026-12-23T05:03:00.000Z",
-"end": "2026-12-23T08:03:00.000Z"
-},
-{
-"title": "Du ved det",
-"episode": "Du ved det: Lille juleaften med Jan Linnebjerg aka. Pyrus",
-"start": "2026-12-23T08:03:00.000Z",
-"end": "2026-12-23T11:03:00.000Z"
-},
-{
-"title": "110% Jul",
-"episode": "110% Jul",
-"start": "2026-12-23T11:03:00.000Z",
-"end": "2026-12-23T14:03:00.000Z"
-},
-{
-"title": "PangDang",
-"episode": "PangDang",
-"start": "2026-12-23T14:03:00.000Z",
-"end": "2026-12-23T16:03:00.000Z"
-},
-{
-"title": "Før i morgen",
-"episode": "Før i morgen: Bliver det en rød jul?",
-"start": "2026-12-23T16:03:00.000Z",
-"end": "2026-12-23T19:00:00.000Z"
-},
-{
-"title": "P3 med Alida Blakaj",
-"episode": "P3 med Alida Blakaj",
-"start": "2026-12-23T19:00:00.000Z",
-"end": "2026-12-23T21:00:00.000Z"
-},
 {
 "title": "JuleMorgen",
 "episode": "JuleMorgen",
@@ -259,6 +223,42 @@
 "episode": "Før i morgen",
 "start": "2026-12-30T16:03:00.000Z",
 "end": "2026-12-30T19:00:00.000Z"
+},
+{
+"title": "P3 Morgen",
+"episode": "P3 Morgen",
+"start": "2026-12-31T06:03:00.000Z",
+"end": "2026-12-31T09:03:00.000Z"
+},
+{
+"title": "Festen & Gæsten",
+"episode": "Festen & Gæsten",
+"start": "2026-12-31T09:03:00.000Z",
+"end": "2026-12-31T15:00:00.000Z"
+},
+{
+"title": "P3 med Oliver Gohr",
+"episode": "P3 med Oliver Gohr",
+"start": "2026-12-31T15:00:00.000Z",
+"end": "2026-12-31T16:00:00.000Z"
+},
+{
+"title": "Tættere på himlen",
+"episode": "Tættere på nytår",
+"start": "2026-12-31T16:00:00.000Z",
+"end": "2026-12-31T19:00:00.000Z"
+},
+{
+"title": "Langefredag",
+"episode": "Nytår med Lange",
+"start": "2026-12-31T19:00:00.000Z",
+"end": "2026-12-31T21:00:00.000Z"
+},
+{
+"title": "Bangers med Emma",
+"episode": "Nytårsbangers med Emma",
+"start": "2026-12-31T21:00:00.000Z",
+"end": "2026-12-31T23:00:00.000Z"
 }
 ]
 }
