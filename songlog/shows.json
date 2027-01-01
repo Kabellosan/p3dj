@@ -1,43 +1,7 @@
 {
 "version": 1,
-"made": "2026-12-31T02:51:40.208Z",
+"made": "2027-01-01T00:13:38.307Z",
 "shows": [
-{
-"title": "JuleMorgen",
-"episode": "JuleMorgen",
-"start": "2026-12-25T06:03:00.000Z",
-"end": "2026-12-25T09:03:00.000Z"
-},
-{
-"title": "P3 med Oliver Gohr",
-"episode": "P3 med Oliver Gohr",
-"start": "2026-12-25T09:03:00.000Z",
-"end": "2026-12-25T11:03:00.000Z"
-},
-{
-"title": "Greatest Hits",
-"episode": "Greatest Greatest Hits",
-"start": "2026-12-25T11:03:00.000Z",
-"end": "2026-12-25T13:00:00.000Z"
-},
-{
-"title": "P3 med Alida Blakaj",
-"episode": "P3 med Alida Blakaj",
-"start": "2026-12-25T13:00:00.000Z",
-"end": "2026-12-25T16:00:00.000Z"
-},
-{
-"title": "P3 med Malte August",
-"episode": "P3 med Malte August",
-"start": "2026-12-25T16:00:00.000Z",
-"end": "2026-12-25T19:00:00.000Z"
-},
-{
-"title": "Flex",
-"episode": "Flex: Fred again - igen",
-"start": "2026-12-25T19:00:00.000Z",
-"end": "2026-12-25T21:00:00.000Z"
-},
 {
 "title": "WeekendMorgen",
 "episode": "WeekendMorgen",
@@ -265,6 +229,36 @@
 "episode": "Flex: Første januarschill",
 "start": "2027-01-01T19:00:00.000Z",
 "end": "2027-01-01T21:00:00.000Z"
+},
+{
+"title": "WeekendMorgen",
+"episode": "WeekendMorgen",
+"start": "2027-01-02T06:03:00.000Z",
+"end": "2027-01-02T09:03:00.000Z"
+},
+{
+"title": "P3 med Nynne Givskov",
+"episode": "P3 med Nynne Givskov",
+"start": "2027-01-02T09:03:00.000Z",
+"end": "2027-01-02T11:03:00.000Z"
+},
+{
+"title": "P3 med Malte August",
+"episode": "P3 med Malte August",
+"start": "2027-01-02T11:03:00.000Z",
+"end": "2027-01-02T15:00:00.000Z"
+},
+{
+"title": "P3 med Oliver Gohr",
+"episode": "P3 med Oliver Gohr",
+"start": "2027-01-02T15:00:00.000Z",
+"end": "2027-01-02T17:00:00.000Z"
+},
+{
+"title": "Bounce",
+"episode": "Bounce",
+"start": "2027-01-02T17:00:00.000Z",
+"end": "2027-01-02T19:00:00.000Z"
 }
 ]
 }
